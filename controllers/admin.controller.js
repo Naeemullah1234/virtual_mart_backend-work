@@ -1,22 +1,28 @@
 const Admin = require("../models/admin.model");
+const Customer = require("../models/customer.model");
+const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const { validateName,validateEmail,validatePhone,validatePassword,} = require("../validators/admin.validator");
-const {generateOTP,getOTPExpiry,} = require("../utils/otp");
-const {sendOTPEmail,} = require("../utils/sendEmail");
-const pendingAdminSignups = new Map();
 const crypto = require("crypto");
-const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
+const {validateName,validateEmail,validatePhone,validatePassword,} = require("../validators/admin.validator");
+const {generateOTP,getOTPExpiry,} = require("../utils/otp");
 const { hashOTP } = require("../utils/otpHash");
 const { createEmailJob } = require("../services/emailJob.service");
 
 
-
 const createAdmin = async (req, res) => {
   try {
+
+    const adminCount = await Admin.countDocuments();
+
+if (adminCount > 0 && !req.admin) {
+  return res.status(403).json({
+    success: false,
+    message: "Only an authorized Admin can create another Admin.",
+  });
+}
     const {firstName,lastName,email,phone,password,avatar,} = req.body;
 
-    console.log("CREATE ADMIN BODY:", req.body);
 
     // --------------------------------
     // Required Fields
@@ -94,6 +100,21 @@ const createAdmin = async (req, res) => {
     const normalizedEmail = email.trim().toLowerCase();
     const normalizedPhone = phone.trim();
 
+
+        const existingCustomer = await Customer.findOne({
+  $or: [
+    { email: normalizedEmail },
+    { phone: normalizedPhone },
+  ],
+});
+
+if (existingCustomer) {
+  return res.status(400).json({
+    success: false,
+    message: "Customer email or phone number cannot be used for an Admin account.",
+  });
+}
+
     // --------------------------------
     // Check Existing Permanent Admin
     // --------------------------------
@@ -157,6 +178,8 @@ await PendingAdminRegistration.create({
   phone: normalizedPhone,
   password: hashedPassword,
   avatar: avatar || "",
+  createdBy: adminCount === 0 ? null : req.admin._id,
+ registrationType: adminCount === 0 ? "firstAdmin" : "adminCreated",
   otpHash: hashOTP(otp),
   otpExpiresAt,
   otpAttempts: 0,
@@ -223,7 +246,11 @@ const verifyAdminOTP = async (req, res) => {
     // Find Temporary Signup
     // --------------------------------
 
-    const pendingAdmin = pendingAdminSignups.get(normalizedEmail);
+    const pendingAdmin = await PendingAdminRegistration.findOne({
+  email: normalizedEmail,
+  expiresAt: { $gt: new Date() },
+  otpExpiresAt: { $gt: new Date() },
+});
 
     if (!pendingAdmin) {
       return res.status(404).json({
@@ -232,38 +259,92 @@ const verifyAdminOTP = async (req, res) => {
           "Signup request not found or expired. Please signup again.",
       });
     }
-
-    // --------------------------------
-    // Check OTP Expiry
-    // --------------------------------
-
-    if (
-      !pendingAdmin.otpExpiresAt ||
-      pendingAdmin.otpExpiresAt < new Date()
-    ) {
-      pendingAdminSignups.delete(normalizedEmail);
-
-      return res.status(400).json({
-        success: false,
-        message: "OTP has expired. Please signup again.",
-      });
-    }
+   
 
     // --------------------------------
     // Check OTP
     // --------------------------------
 
-    if (pendingAdmin.otp !== normalizedOTP) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid OTP.",
-      });
-    }
+ if (pendingAdmin.otpAttempts >= 5) {
+  await PendingAdminRegistration.deleteOne({
+    _id: pendingAdmin._id,
+  });
 
-    // --------------------------------
-    // OTP VERIFIED
-    // NOW CREATE PERMANENT ADMIN
-    // --------------------------------
+  return res.status(429).json({
+    success: false,
+    message: "Maximum OTP attempts reached. Please signup again.",
+  });
+}
+
+if (hashOTP(normalizedOTP) !== pendingAdmin.otpHash) {
+  pendingAdmin.otpAttempts += 1;
+
+  if (pendingAdmin.otpAttempts >= 5) {
+    await PendingAdminRegistration.deleteOne({
+      _id: pendingAdmin._id,
+    });
+  } else {
+    await pendingAdmin.save();
+  }
+
+  return res.status(400).json({
+    success: false,
+    message: "Invalid OTP.",
+  });
+}
+
+
+
+    if (pendingAdmin.registrationType === "firstAdmin") {
+  const adminCount = await Admin.countDocuments();
+
+  if (adminCount > 0) {
+    await PendingAdminRegistration.deleteOne({
+      _id: pendingAdmin._id,
+    });
+
+    return res.status(403).json({
+      success: false,
+      message: "First Admin has already been registered.",
+    });
+  }
+} else if (pendingAdmin.registrationType === "adminCreated") {
+  const creator = await Admin.findOne({
+    _id: pendingAdmin.createdBy,
+    isVerified: true,
+    isBlocked: false,
+  });
+
+  if (!creator) {
+    await PendingAdminRegistration.deleteOne({
+      _id: pendingAdmin._id,
+    });
+
+    return res.status(403).json({
+      success: false,
+      message: "Admin who initiated this registration is no longer authorized.",
+    });
+  }
+}
+
+
+    const existingCustomer = await Customer.findOne({
+  $or: [
+    { email: pendingAdmin.email },
+    { phone: pendingAdmin.phone },
+  ],
+});
+
+if (existingCustomer) {
+  await PendingAdminRegistration.deleteOne({
+    _id: pendingAdmin._id,
+  });
+
+  return res.status(400).json({
+    success: false,
+    message: "This email or phone number is already registered as a Customer.",
+  });
+}
 
     const admin = await Admin.create({
       firstName: pendingAdmin.firstName,
@@ -280,8 +361,9 @@ const verifyAdminOTP = async (req, res) => {
     // Remove Temporary Signup
     // --------------------------------
 
-    pendingAdminSignups.delete(normalizedEmail);
-
+   await PendingAdminRegistration.deleteOne({
+  _id: pendingAdmin._id,
+});
     // --------------------------------
     // Success
     // --------------------------------
@@ -319,13 +401,9 @@ const verifyAdminOTP = async (req, res) => {
 };
 
  
-  const resendAdminOTP = async (req, res) => {
+const resendAdminOTP = async (req, res) => {
   try {
     const { email } = req.body;
-
-    // --------------------------------
-    // Required Field
-    // --------------------------------
 
     if (!email) {
       return res.status(400).json({
@@ -336,32 +414,25 @@ const verifyAdminOTP = async (req, res) => {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    // --------------------------------
-    // Find Temporary Signup
-    // --------------------------------
-
-    const pendingAdmin = pendingAdminSignups.get(normalizedEmail);
+    const pendingAdmin = await PendingAdminRegistration.findOne({
+      email: normalizedEmail,
+      expiresAt: { $gt: new Date() },
+      otpExpiresAt: { $gt: new Date() },
+    });
 
     if (!pendingAdmin) {
       return res.status(404).json({
         success: false,
-        message:
-          "Signup request not found or expired. Please signup again.",
+        message: "Signup request not found or expired. Please signup again.",
       });
     }
-
-    // --------------------------------
-    // Resend Cooldown
-    // --------------------------------
 
     if (
       pendingAdmin.otpResendAvailableAt &&
       new Date() < pendingAdmin.otpResendAvailableAt
     ) {
       const remainingSeconds = Math.ceil(
-        (pendingAdmin.otpResendAvailableAt.getTime() -
-          Date.now()) /
-          1000
+        (pendingAdmin.otpResendAvailableAt.getTime() - Date.now()) / 1000
       );
 
       return res.status(429).json({
@@ -370,54 +441,39 @@ const verifyAdminOTP = async (req, res) => {
       });
     }
 
-    // --------------------------------
-    // Generate New OTP
-    // --------------------------------
-
     const otp = generateOTP();
     const otpExpiresAt = getOTPExpiry();
 
-    pendingAdmin.otp = otp;
+    pendingAdmin.otpHash = hashOTP(otp);
     pendingAdmin.otpExpiresAt = otpExpiresAt;
+    pendingAdmin.expiresAt = otpExpiresAt;
+    pendingAdmin.otpAttempts = 0;
+    pendingAdmin.otpResendAvailableAt = new Date(Date.now() + 60 * 1000);
 
-    // 60 seconds resend cooldown
-    pendingAdmin.otpResendAvailableAt = new Date(
-      Date.now() + 60 * 1000
-    );
+    await pendingAdmin.save();
 
-    // --------------------------------
-    // Send New OTP
-    // --------------------------------
-
-    try {
-      await sendOTPEmail(
-        pendingAdmin.email,
-        otp
-      );
-    } catch (emailError) {
-      console.log("RESEND OTP EMAIL ERROR:", emailError);
-
-      return res.status(500).json({
-        success: false,
-        message: "OTP could not be sent. Please try again.",
-      });
-    }
-
-    // --------------------------------
-    // Success
-    // --------------------------------
+    await createEmailJob({
+      jobId: crypto.randomUUID(),
+      type: "sendAdminOTP",
+      recipient: normalizedEmail,
+      payload: {
+        email: normalizedEmail,
+        otp,
+      },
+      jobExpiresAt: otpExpiresAt,
+      maxAttempts: 5,
+    });
 
     return res.status(200).json({
       success: true,
-      message: "A new OTP has been sent to your email.",
+      message: "Admin verification OTP is being processed.",
     });
-
   } catch (error) {
     console.log("RESEND ADMIN OTP ERROR:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Server Error",
+      message: "OTP could not be processed. Please try again.",
     });
   }
 };
@@ -460,18 +516,17 @@ const verifyAdminOTP = async (req, res) => {
     const accessToken = jwt.sign({ 
        id: admin._id,role: "admin", tokenVersion: admin.tokenVersion, },process.env.JWT_SECRET,{ expiresIn: "15m",});
 
-       console.log("========== LOGIN TOKEN TIME ==========");
-console.log("NOW:", new Date());
-console.log("ACCESS TOKEN IAT:", jwt.decode(accessToken)?.iat);
-console.log("ACCESS TOKEN EXP:", jwt.decode(accessToken)?.exp);
-console.log(
-  "ACCESS TOKEN EXP DATE:",
-  new Date(jwt.decode(accessToken)?.exp * 1000)
+
+
+    const refreshToken = jwt.sign(
+  {
+    id: admin._id,
+    role: "admin",
+    tokenVersion: admin.tokenVersion,
+  },
+  process.env.JWT_REFRESH_SECRET,
+  { expiresIn: "7d" }
 );
-console.log("======================================");
-
-
-    const refreshToken = jwt.sign( { id: admin._id, role: "admin",},process.env.JWT_REFRESH_SECRET, { expiresIn: "7d", });
 
 
     admin.refreshToken = refreshToken;
@@ -508,7 +563,7 @@ console.log("======================================");
 const logoutAdmin = async (req, res) => {
   try {
 
-    const adminId = req.user._id;
+   const adminId = req.admin._id;
 
     const admin = await Admin.findById(adminId);
 
@@ -542,11 +597,25 @@ const refreshAdminToken = async (req, res) => {
 
     const decoded = jwt.verify( refreshToken, process.env.JWT_REFRESH_SECRET );
 
+    if (
+  decoded.role !== "admin" ||
+  decoded.tokenVersion === undefined
+) {
+  return res.status(401).json({
+    success: false,
+    message: "Invalid refresh token.",
+  });
+}
+
 
     const admin = await Admin.findOne({ _id: decoded.id, refreshToken: refreshToken, isVerified: true,isBlocked: false,});
 
-    if (!admin) {
-      return res.status(401).json({ success: false, message: "Invalid refresh token.",}); }
+   if (!admin || decoded.tokenVersion !== admin.tokenVersion) {
+  return res.status(401).json({
+    success: false,
+    message: "Invalid refresh token.",
+  });
+}
 
 
     const accessToken = jwt.sign(
@@ -577,85 +646,105 @@ const refreshAdminToken = async (req, res) => {
 
 
 
-const forgotAdminPassword = async (req, res) => {
+  const forgotAdminPassword = async (req, res) => {
   try {
-
     const { email } = req.body;
 
-
     if (!email) {
-      return res.status(400).json({ success: false, message: "Email is required.",});}
-
+      return res.status(400).json({
+        success: false,
+        message: "Email is required.",
+      });
+    }
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    const admin = await Admin.findOne({ email: normalizedEmail,});
+    const admin = await Admin.findOne({
+      email: normalizedEmail,
+    });
 
     if (!admin) {
-      return res.status(404).json({ success: false, message: "Admin not found.",});}
+      return res.status(404).json({
+        success: false,
+        message: "Admin not found.",
+      });
+    }
 
+    if (!admin.isVerified) {
+      return res.status(403).json({
+        success: false,
+        message: "Please verify your email first.",
+      });
+    }
 
-         if (admin.isBlocked) {
-  return res.status(403).json({
-    success: false,
-    message: "Your admin account has been blocked.",
-  });
-}
+    if (admin.isBlocked) {
+      return res.status(403).json({
+        success: false,
+        message: "Your admin account has been blocked.",
+      });
+    }
 
-// OTP resend cooldown check
-if (
-  admin.otpResendAvailableAt &&
-  new Date() < admin.otpResendAvailableAt
-) {
-  const remainingSeconds = Math.ceil(
-    (admin.otpResendAvailableAt.getTime() - Date.now()) / 1000
-  );
+    if (
+      admin.otpResendAvailableAt &&
+      new Date() < admin.otpResendAvailableAt
+    ) {
+      const remainingSeconds = Math.ceil(
+        (admin.otpResendAvailableAt.getTime() - Date.now()) / 1000
+      );
 
-  return res.status(429).json({
-    success: false,
-    message: `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
-  });
-}
+      return res.status(429).json({
+        success: false,
+        message: `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
+      });
+    }
 
-const otp = generateOTP();
+    const otp = generateOTP();
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    const otpExpiresAt = new Date(
-      Date.now() + 10 * 60 * 1000
-    );
-
-    admin.otp = otp;
+    admin.otp = hashOTP(otp);
     admin.otpExpiresAt = otpExpiresAt;
     admin.otpPurpose = "forgotPassword";
-    admin.otpResendAvailableAt = new Date(
-      Date.now() + 60 * 1000
-    );
+    admin.otpAttempts = 0;
+    admin.otpResendAvailableAt = new Date(Date.now() + 60 * 1000);
 
     await admin.save();
 
     try {
-
-      await sendOTPEmail( admin.email,otp );
-
+      await createEmailJob({
+        jobId: crypto.randomUUID(),
+        type: "sendAdminForgotPasswordOTP",
+        recipient: normalizedEmail,
+        payload: {
+          email: normalizedEmail,
+          otp,
+        },
+        jobExpiresAt: otpExpiresAt,
+        maxAttempts: 5,
+      });
     } catch (emailError) {
-
       admin.otp = null;
       admin.otpExpiresAt = null;
       admin.otpPurpose = null;
+      admin.otpResendAvailableAt = null;
 
       await admin.save();
 
-      return res.status(500).json({
-        success: false,
-        message: "OTP email could not be sent.",
-      });
+      throw emailError;
     }
 
-    return res.status(200).json({ success: true, message: "OTP has been sent to your email.",});
-
+    return res.status(200).json({
+      success: true,
+      message: "Password reset OTP is being processed.",
+    });
   } catch (error) {
+    console.log("FORGOT ADMIN PASSWORD ERROR:", error);
 
-
-    return res.status(500).json({ success: false, message: "Server Error",});}};
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
 
 const verifyForgotPasswordOTP = async (req, res) => {
   try {
@@ -689,23 +778,50 @@ const verifyForgotPasswordOTP = async (req, res) => {
     if (!admin.otp || !admin.otpExpiresAt) {
       return res.status(400).json({ success: false, message: "OTP not found. Please request a new OTP.",}); }
 
-    if (new Date() > admin.otpExpiresAt) {
-      
-      admin.otp = null;
-      admin.otpExpiresAt = null;
-      admin.otpPurpose = null;
+   
+       if (admin.otpExpiresAt <= new Date()) {
+  admin.otp = null;
+  admin.otpExpiresAt = null;
+  admin.otpPurpose = null;
+  admin.otpAttempts = 0;
 
-      await admin.save();
+  await admin.save();
 
-      return res.status(400).json({ success: false, message: "OTP has expired. Please request a new OTP.",}); }
+  return res.status(400).json({
+    success: false,
+    message: "OTP has expired. Please request a new OTP.",
+  });
+}
 
+        if (admin.otpAttempts >= 5) {
+  return res.status(429).json({
+    success: false,
+    message: "Maximum OTP attempts reached. Please request a new OTP.",
+  });
+}
 
-    if (admin.otp !== normalizedOTP) {
-      return res.status(400).json({ success: false, message: "Invalid OTP.",});}
+if (hashOTP(normalizedOTP) !== admin.otp) {
+  admin.otpAttempts += 1;
 
+  if (admin.otpAttempts >= 5) {
     admin.otp = null;
     admin.otpExpiresAt = null;
-    admin.otpPurpose = "forgotPasswordVerified";
+    admin.otpPurpose = null;
+  }
+
+  await admin.save();
+
+  return res.status(400).json({
+    success: false,
+    message: "Invalid OTP.",
+  });
+}
+
+
+    admin.otp = null;
+admin.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+admin.otpPurpose = "forgotPasswordVerified";
+admin.otpAttempts = 0;
 
 await admin.save();
 
@@ -749,6 +865,23 @@ const resetAdminPassword = async (req, res) => {
     if (admin.otpPurpose !== "forgotPasswordVerified") {
       return res.status(400).json({ success: false, message: "Please verify the OTP before resetting your password.", }); }
 
+      if (
+  !admin.otpExpiresAt ||
+  admin.otpExpiresAt <= new Date()
+) {
+  admin.otp = null;
+  admin.otpExpiresAt = null;
+  admin.otpPurpose = null;
+  admin.otpAttempts = 0;
+
+  await admin.save();
+
+  return res.status(400).json({
+    success: false,
+    message: "Password reset session has expired. Please verify OTP again.",
+  });
+}
+
     const hashedPassword = await bcrypt.hash( newPassword,10 );
 
     admin.password = hashedPassword;
@@ -758,6 +891,7 @@ const resetAdminPassword = async (req, res) => {
     admin.otpExpiresAt = null;
     admin.otpPurpose = null;
     admin.otpResendAvailableAt = null;
+    admin.otpAttempts = 0;
 
     await admin.save();
 
@@ -768,102 +902,141 @@ const resetAdminPassword = async (req, res) => {
     return res.status(500).json({ success: false, message: "Server Error",});}};
 
 
-const resendForgotPasswordOTP = async (req, res) => {
+   const resendForgotPasswordOTP = async (req, res) => {
   try {
-
     const { email } = req.body;
 
     if (!email) {
-      return res.status(400).json({  success: false, message: "Email is required.", }); }
-
+      return res.status(400).json({
+        success: false,
+        message: "Email is required.",
+      });
+    }
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    const admin = await Admin.findOne({ email: normalizedEmail, });
+    const admin = await Admin.findOne({
+      email: normalizedEmail,
+    });
 
     if (!admin) {
-      return res.status(404).json({ success: false, message: "Admin not found.", }); }
+      return res.status(404).json({
+        success: false,
+        message: "Admin not found.",
+      });
+    }
 
+    if (!admin.isVerified) {
+      return res.status(403).json({
+        success: false,
+        message: "Please verify your email first.",
+      });
+    }
 
     if (admin.isBlocked) {
-      return res.status(403).json({ success: false, message: "Your admin account has been blocked.",});}
+      return res.status(403).json({
+        success: false,
+        message: "Your admin account has been blocked.",
+      });
+    }
 
+    if (
+      admin.otpPurpose === "forgotPasswordVerified" &&
+      admin.otpExpiresAt &&
+      admin.otpExpiresAt > new Date()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP has already been verified. Now you can reset your password.",
+      });
+    }
 
-    if (admin.otpPurpose === "forgotPasswordVerified") {
-      return res.status(400).json({ success: false, message: "OTP has already been verified. Now You can reset your password.",});}
+    if (
+      admin.otpResendAvailableAt &&
+      new Date() < admin.otpResendAvailableAt
+    ) {
+      const remainingSeconds = Math.ceil(
+        (admin.otpResendAvailableAt.getTime() - Date.now()) / 1000
+      );
 
+      return res.status(429).json({
+        success: false,
+        message: `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
+      });
+    }
 
-    if ( admin.otpResendAvailableAt && new Date() < admin.otpResendAvailableAt ) {
-
-      const remainingSeconds = Math.ceil( (admin.otpResendAvailableAt.getTime() - Date.now()) / 1000);
-
-      return res.status(429).json({ success: false, message: `Please wait ${remainingSeconds} seconds before requesting another OTP.`, });}
-
-  
     const otp = generateOTP();
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    const otpExpiresAt = getOTPExpiry();
-
-
-    admin.otp = otp;
+    admin.otp = hashOTP(otp);
     admin.otpExpiresAt = otpExpiresAt;
     admin.otpPurpose = "forgotPassword";
-    admin.otpResendAvailableAt = new Date(
-     Date.now() + 60 * 1000
-   );
+    admin.otpAttempts = 0;
+    admin.otpResendAvailableAt = new Date(Date.now() + 60 * 1000);
 
     await admin.save();
 
-
     try {
-
-      await sendOTPEmail( normalizedEmail,  otp );
-
+      await createEmailJob({
+        jobId: crypto.randomUUID(),
+        type: "sendAdminForgotPasswordOTP",
+        recipient: normalizedEmail,
+        payload: {
+          email: normalizedEmail,
+          otp,
+        },
+        jobExpiresAt: otpExpiresAt,
+        maxAttempts: 5,
+      });
     } catch (emailError) {
-
       admin.otp = null;
       admin.otpExpiresAt = null;
       admin.otpPurpose = null;
+      admin.otpAttempts = 0;
       admin.otpResendAvailableAt = null;
 
       await admin.save();
 
-      return res.status(500).json({ success: false, message: "OTP email could not be sent.", });}
+      throw emailError;
+    }
 
-
-    return res.status(200).json({ success: true, message: "A new OTP has been sent to your email.",});
+    return res.status(200).json({
+      success: true,
+      message: "Password reset OTP is being processed.",
+    });
 
   } catch (error) {
+    console.log("RESEND FORGOT ADMIN OTP ERROR:", error);
 
-    return res.status(500).json({ success: false,  message: "Server Error.", });}};
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
     
 
 const getCurrentAdmin = async (req, res) => {
   try {
-
-
-    const adminId = req.user._id;
-
-
-    const admin = await Admin.findById(adminId)
-      .select("-password -refreshToken -otp -otpExpiresAt");
-
-    if (!admin) {
-      return res.status(404).json({ success: false,  message: "Admin not found.",});}
-
-
-    return res.status(200).json({ success: true,message: "Admin profile fetched successfully.", admin,});
-
+    return res.status(200).json({
+      success: true,
+      message: "Admin profile fetched successfully.",
+      admin: req.admin,
+    });
   } catch (error) {
-
     console.log("GET CURRENT ADMIN ERROR:", error);
 
-    return res.status(500).json({ success: false, message: "Server Error.",});}};
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
 
 const changeAdminPassword = async (req, res) => {
   try {
 
-    const adminId = req.user._id;
+   const adminId = req.admin._id;
 
     const { currentPassword,  newPassword, confirmPassword, } = req.body;
 
@@ -921,4 +1094,5 @@ const changeAdminPassword = async (req, res) => {
     return res.status(500).json({ success: false, message: "Server Error.",});}};
 
 module.exports = { createAdmin,verifyAdminOTP,resendAdminOTP,
-  loginAdmin,getAdminProfile,logoutAdmin, refreshAdminToken,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword};
+  loginAdmin,getAdminProfile,logoutAdmin, refreshAdminToken,
+  forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword};

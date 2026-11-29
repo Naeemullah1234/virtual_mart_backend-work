@@ -38,6 +38,17 @@ const pendingAdminRegistrationSchema = new mongoose.Schema(
       default: "",
     },
 
+    createdBy: {
+  type: mongoose.Schema.Types.ObjectId,
+  ref: "Admin",
+  default: null,
+},
+registrationType: {
+  type: String,
+  enum: ["firstAdmin", "adminCreated"],
+  required: true,
+},
+
     otpHash: {
       type: String,
       required: true,

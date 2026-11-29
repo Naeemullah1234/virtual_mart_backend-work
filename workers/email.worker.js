@@ -6,10 +6,12 @@ const crypto = require("crypto");
 const connectDB = require("../config/db");
 const EmailJob = require("../models/emailJob.model");
 const PendingCustomerRegistration = require("../models/pendingCustomerRegistration.model");
+const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
 const Customer = require("../models/customer.model");
 const { sendOTPEmail } = require("../utils/sendEmail");
 const { decryptPayload } = require("../utils/emailPayloadEncryption");
 const { hashOTP } = require("../utils/otpHash");
+const Admin = require("../models/admin.model");
 
 const LOCK_MINUTES = 10;
 const FAILED_RETENTION_DAYS = 7;
@@ -118,8 +120,7 @@ const lockRenewal = setInterval(async () => {
 lockRenewal.unref();
 
   try {
-    // 2. Check pending registration and OTP expiry
-       let otpRecord;
+   let otpRecord;
 
 if (jobType === "sendOTP") {
   otpRecord = await PendingCustomerRegistration.findOne({
@@ -134,12 +135,19 @@ if (jobType === "sendOTP") {
     otpPurpose: "forgotPassword",
     otpExpiresAt: { $gt: new Date() },
   });
+}else if (jobType === "sendAdminForgotPasswordOTP") {
+  otpRecord = await Admin.findOne({
+    email: emailJob.recipient,
+    isVerified: true,
+    isBlocked: false,
+    otpPurpose: "forgotPassword",
+    otpExpiresAt: { $gt: new Date() },
+  });
 }
 
 if (!otpRecord) {
   throw new Error("Registration or OTP has expired or been replaced.");
 }
-
     // 3. Decrypt payload
     const payload = decryptPayload(
       emailJob.payloadEncrypted
@@ -156,20 +164,21 @@ if (!otpRecord) {
     }
 
     // 4. Verify this is still the latest OTP
-    const savedOTPHash =
-  jobType === "sendOTP"
-    ? otpRecord.otpHash
-    : otpRecord.otp;
+      const savedOTPHash =
+  ["sendForgotPasswordOTP", "sendAdminForgotPasswordOTP"].includes(jobType)
+    ? otpRecord.otp
+    : otpRecord.otpHash;
+   
 
 if (hashOTP(otp) !== savedOTPHash) {
   throw new Error("OTP has been replaced by a newer OTP.");
 }
 
     // 5. Send email
-    await sendOTPEmail(
+   await sendOTPEmail(
   email,
   otp,
-  jobType === "sendForgotPasswordOTP"
+  ["sendForgotPasswordOTP", "sendAdminForgotPasswordOTP"].includes(jobType)
     ? "forgotPassword"
     : "verification"
 );
@@ -285,7 +294,14 @@ const startEmailWorker = async () => {
     const emailWorker = new Worker(
       "emailQueue",
       async (job) => {
-        if (["sendOTP", "sendForgotPasswordOTP"].includes(job.name)) {
+     if (
+  [
+    "sendOTP",
+    "sendForgotPasswordOTP",
+    "sendAdminOTP",
+    "sendAdminForgotPasswordOTP",
+  ].includes(job.name)
+) {
   await processOTPEmail(job);
 } else {
   throw new Error(`Unsupported email job: ${job.name}`);

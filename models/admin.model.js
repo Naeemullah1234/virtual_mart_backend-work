@@ -20,9 +20,15 @@ const adminSchema = new mongoose.Schema(
 
     otp: {type: String, default: null,},
 
+    otpAttempts: {type: Number,default: 0,},
+
     otpExpiresAt: { type: Date, default: null,},
 
-    otpPurpose: {type: String,enum: ["verification", "forgotPassword","forgotPasswordVerified"],default: null,},
+otpPurpose: {
+  type: String,
+  enum: ["forgotPassword", "forgotPasswordVerified"],
+  default: null,
+},
 
     otpResendAvailableAt: {type: Date,default: null,},
 

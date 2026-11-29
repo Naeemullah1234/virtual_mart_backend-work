@@ -49,13 +49,6 @@ const adminProtect = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Admin account is blocked.", });}
 
 
-
-      console.log("TOKEN VERSION CHECK:", {
-  tokenVersionFromToken: decoded.tokenVersion,
-  tokenVersionFromDB: admin.tokenVersion,
-});
-
-
       // --------------------------------
 // Token Version Check
 // --------------------------------
@@ -69,7 +62,7 @@ if (decoded.tokenVersion !== admin.tokenVersion) {
 }
 
 
-    req.user = admin;
+   req.admin = admin;
 
 
     next();

@@ -12,7 +12,11 @@ const { createAdmin,verifyAdminOTP,resendAdminOTP,loginAdmin,refreshAdminToken,g
 
 router.post("/", createAdmin);
 
-router.post("/verify-otp", verifyAdminOTP);
+// First Admin - Public registration verification
+router.post("/verify-first-admin-otp", verifyFirstAdminOTP);
+
+// Second Admin onward - Only authenticated Admin
+router.post("/verify-admin-otp",adminProtect,verifyAdminOTP);
 
 router.post("/resend-otp", resendAdminOTP);
 
