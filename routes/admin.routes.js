@@ -4,54 +4,52 @@ const { adminProtect } = require("../middleware/adminAuth.middleware");
 
 
 const { createAdmin,verifyAdminOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,
-    logoutAdmin,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,
-    resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword} = require("../controllers/admin.controller");
+    logoutAdmin,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resetAdminSetupForDevelopment,
+    resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP,} = require("../controllers/admin.controller");
   const {getDashboardOverview,getSalesReport,getPendingOrders,getCancelledOrders,
-    getLowStockProducts,getTopSellingProducts,getOrderStatusReport} = require("../controllers/dashboard.controller");
+    getLowStockProducts,getTopSellingProducts,getOrderStatusReport,} = require("../controllers/dashboard.controller");
 
 
+// First Admin - Public registration
 router.post("/", createAdmin);
-
-// First Admin - Public registration verification
 router.post("/verify-first-admin-otp", verifyFirstAdminOTP);
+router.post("/resend-first-admin-otp", resendFirstAdminOTP);
 
-// Second Admin onward - Only authenticated Admin
-router.post("/verify-admin-otp",adminProtect,verifyAdminOTP);
+// Second Admin onward - Protected registration
+router.post("/create-admin", adminProtect, createAdmin);
+router.post("/verify-admin-otp", adminProtect, verifyAdminOTP);
+router.post("/resend-admin-otp", adminProtect, resendAdminOTP);
 
-router.post("/resend-otp", resendAdminOTP);
-
+// Login and token management
 router.post("/login", loginAdmin);
-
 router.post("/refresh-token", refreshAdminToken);
 
+// Profile and account
 router.get("/profile", adminProtect, getAdminProfile);
-
+router.get("/me", adminProtect, getCurrentAdmin);
 router.post("/logout", adminProtect, logoutAdmin);
+router.put("/change-password", adminProtect, changeAdminPassword);
 
-router.post("/forgot-password",forgotAdminPassword);
+// Forgot password
+router.post("/forgot-password", forgotAdminPassword);
+router.post("/verify-forgot-password-otp", verifyForgotPasswordOTP);
+router.post("/reset-password", resetAdminPassword);
+router.post("/resend-forgot-password-otp", resendForgotPasswordOTP);
 
-router.post("/verify-forgot-password-otp",verifyForgotPasswordOTP);
-
-router.post("/reset-password",resetAdminPassword);
-
-router.post("/resend-forgot-password-otp",resendForgotPasswordOTP);
-
-router.get("/me",adminProtect,getCurrentAdmin);
-
-router.put( "/change-password",adminProtect,changeAdminPassword);
-
+// Dashboard
 router.get("/dashboard", adminProtect, getDashboardOverview);
-
 router.get("/sales-report", adminProtect, getSalesReport);
-
 router.get("/pending-orders", adminProtect, getPendingOrders);
-
 router.get("/cancelled-orders", adminProtect, getCancelledOrders);
-
 router.get("/low-stock", adminProtect, getLowStockProducts);
+router.get("/top-selling-products", adminProtect, getTopSellingProducts);
+router.get("/order-status-report", adminProtect, getOrderStatusReport);
 
-router.get("/top-selling-products",adminProtect,getTopSellingProducts);
+// DEVELOPMENT ONLY - REMOVE BEFORE PRODUCTION
+if (process.env.NODE_ENV === "development") {
+  router.post("/development/reset-admin-setup", resetAdminSetupForDevelopment);
+}
+// END DEVELOPMENT ONLY
 
-router.get("/order-status-report",adminProtect,getOrderStatusReport);
 
 module.exports = router;

@@ -18,6 +18,10 @@ const adminProtect = async (req, res, next) => {
     if (!token) {
       return res.status(401).json({ success: false, message: "Access Denied. No Token Provided.",});}
 
+      if (!process.env.JWT_SECRET) {
+  throw new Error("JWT_SECRET is not configured.");
+}
+
 
 
     const decoded = jwt.verify( token, process.env.JWT_SECRET);
@@ -53,14 +57,17 @@ const adminProtect = async (req, res, next) => {
 // Token Version Check
 // --------------------------------
 
-if (decoded.tokenVersion !== admin.tokenVersion) {
+
+    if (
+  !Number.isInteger(decoded.tokenVersion) ||
+  decoded.tokenVersion !== admin.tokenVersion
+) {
   return res.status(401).json({
     success: false,
     message: "Session expired. Please login again.",
     code: "SESSION_EXPIRED",
   });
 }
-
 
    req.admin = admin;
 
