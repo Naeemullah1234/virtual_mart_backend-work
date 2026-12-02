@@ -3,9 +3,9 @@ const router = express.Router();
 const { adminProtect } = require("../middleware/adminAuth.middleware");
 
 
-const { createAdmin,verifyAdminOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,
+const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,
     logoutAdmin,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resetAdminSetupForDevelopment,
-    resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP,} = require("../controllers/admin.controller");
+    resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP} = require("../controllers/admin.controller");
   const {getDashboardOverview,getSalesReport,getPendingOrders,getCancelledOrders,
     getLowStockProducts,getTopSellingProducts,getOrderStatusReport,} = require("../controllers/dashboard.controller");
 
@@ -18,6 +18,7 @@ router.post("/resend-first-admin-otp", resendFirstAdminOTP);
 // Second Admin onward - Protected registration
 router.post("/create-admin", adminProtect, createAdmin);
 router.post("/verify-admin-otp", adminProtect, verifyAdminOTP);
+router.post("/verify-admin-approval-otp", adminProtect, verifyAdminApprovalOTP);
 router.post("/resend-admin-otp", adminProtect, resendAdminOTP);
 
 // Login and token management

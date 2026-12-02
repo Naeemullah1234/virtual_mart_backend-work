@@ -18,8 +18,10 @@ const emailJobSchema = new mongoose.Schema(
   "sendOTP",
   "sendForgotPasswordOTP",
   "sendAdminOTP",
+  "sendAdminApprovalOTP",
   "sendOrderStatus",
   "sendInvoice",
+  "sendAdminForgotPasswordOTP",
 ],
     },
 

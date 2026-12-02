@@ -120,7 +120,11 @@ const lockRenewal = setInterval(async () => {
 lockRenewal.unref();
 
   try {
-   let otpRecord;
+  
+let otpRecord;
+
+const payload = decryptPayload(emailJob.payloadEncrypted);
+const { email, otp } = payload;
 
 if (jobType === "sendOTP") {
   otpRecord = await PendingCustomerRegistration.findOne({
@@ -128,14 +132,30 @@ if (jobType === "sendOTP") {
     expiresAt: { $gt: new Date() },
     otpExpiresAt: { $gt: new Date() },
   });
-} else if (jobType === "sendForgotPasswordOTP") {
+
+} else if (jobType === "sendAdminOTP") {
+  otpRecord = await PendingAdminRegistration.findOne({
+    email: emailJob.recipient,
+    expiresAt: { $gt: new Date() },
+    otpExpiresAt: { $gt: new Date() },
+  });
+
+}else if (jobType === "sendAdminApprovalOTP") {
+  otpRecord = await PendingAdminRegistration.findOne({
+    email: email,
+    expiresAt: { $gt: new Date() },
+    approvalOtpExpiresAt: { $gt: new Date() },
+  });
+
+  } else if (jobType === "sendForgotPasswordOTP") {
   otpRecord = await Customer.findOne({
     email: emailJob.recipient,
     isDeleted: false,
     otpPurpose: "forgotPassword",
     otpExpiresAt: { $gt: new Date() },
   });
-}else if (jobType === "sendAdminForgotPasswordOTP") {
+
+} else if (jobType === "sendAdminForgotPasswordOTP") {
   otpRecord = await Admin.findOne({
     email: emailJob.recipient,
     isVerified: true,
@@ -148,24 +168,28 @@ if (jobType === "sendOTP") {
 if (!otpRecord) {
   throw new Error("Registration or OTP has expired or been replaced.");
 }
-    // 3. Decrypt payload
-    const payload = decryptPayload(
-      emailJob.payloadEncrypted
-    );
 
-    const { email, otp } = payload;
+
+if (!otpRecord) {
+  throw new Error("Registration or OTP has expired or been replaced.");
+}
 
     if (
-      !email ||
-      !otp ||
-      email.trim().toLowerCase() !== emailJob.recipient
-    ) {
+  !email ||
+  !otp ||
+  (
+    jobType !== "sendAdminApprovalOTP" &&
+    email.trim().toLowerCase() !== emailJob.recipient
+  )
+) {
       throw new Error("Invalid OTP email payload.");
     }
 
     // 4. Verify this is still the latest OTP
-      const savedOTPHash =
-  ["sendForgotPasswordOTP", "sendAdminForgotPasswordOTP"].includes(jobType)
+   const savedOTPHash =
+  jobType === "sendAdminApprovalOTP"
+    ? otpRecord.approvalOtpHash
+    : ["sendForgotPasswordOTP", "sendAdminForgotPasswordOTP"].includes(jobType)
     ? otpRecord.otp
     : otpRecord.otpHash;
    
@@ -175,8 +199,8 @@ if (hashOTP(otp) !== savedOTPHash) {
 }
 
     // 5. Send email
-   await sendOTPEmail(
-  email,
+await sendOTPEmail(
+  jobType === "sendAdminApprovalOTP" ? emailJob.recipient : email,
   otp,
   ["sendForgotPasswordOTP", "sendAdminForgotPasswordOTP"].includes(jobType)
     ? "forgotPassword"
@@ -299,6 +323,7 @@ const startEmailWorker = async () => {
     "sendOTP",
     "sendForgotPasswordOTP",
     "sendAdminOTP",
+    "sendAdminApprovalOTP",
     "sendAdminForgotPasswordOTP",
   ].includes(job.name)
 ) {

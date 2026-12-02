@@ -185,6 +185,31 @@ if (existingName) {
 const otp = generateOTP();
 const otpExpiresAt = new Date(Date.now() + 2 * 60 * 1000);
 
+let approvalOtp = null;
+let approvalOtpExpiresAt = null;
+let firstAdmin = null;
+
+if (adminCount > 0) {
+  const setup = await AdminSetup.findOne({
+    setupName: "first-admin",
+    isCompleted: true,
+  });
+
+  firstAdmin = setup?.adminId
+    ? await Admin.findById(setup.adminId)
+    : null;
+
+  if (!firstAdmin) {
+    return res.status(404).json({
+      success: false,
+      message: "First Admin not found.",
+    });
+  }
+
+  approvalOtp = generateOTP();
+  approvalOtpExpiresAt = new Date(Date.now() + 2 * 60 * 1000);
+}
+
 
    const existingPending = await PendingAdminRegistration.findOne({
   email: normalizedEmail,
@@ -218,6 +243,12 @@ await PendingAdminRegistration.create({
   otpHash: hashOTP(otp),
   otpExpiresAt,
   otpAttempts: 0,
+  approvalOtpHash: approvalOtp ? hashOTP(approvalOtp) : null,
+approvalOtpExpiresAt,
+approvalOtpAttempts: 0,
+approvalOtpResendAvailableAt: approvalOtp
+  ? new Date(Date.now() + 60 * 1000)
+  : null,
   otpResendAvailableAt: new Date(Date.now() + 60 * 1000),
   expiresAt: new Date(Date.now() + 15 * 60 * 1000),
 });
@@ -235,13 +266,30 @@ await createEmailJob({
 });
 
 
+if (approvalOtp && firstAdmin) {
+  await createEmailJob({
+    jobId: crypto.randomUUID(),
+    type: "sendAdminApprovalOTP",
+    recipient: firstAdmin.email,
+    payload: {
+      email: normalizedEmail,
+      otp: approvalOtp,
+    },
+    jobExpiresAt: approvalOtpExpiresAt,
+    maxAttempts: 5,
+  });
+}
+
+
     // --------------------------------
     // Success
     // --------------------------------
 
     return res.status(200).json({
       success: true,
-      message: "Admin verification OTP is being processed.",
+      message: adminCount > 0
+  ? "Verification OTP has been sent to the new Admin, and approval OTP has been sent to the Main Admin."
+  : "First Admin verification OTP is being processed.",
       email: normalizedEmail,
     });
 
@@ -255,9 +303,6 @@ await createEmailJob({
   }
 };
 
-
-
- 
 
 const verifyAdminOTP = async (req, res) => {
   try {
@@ -308,6 +353,13 @@ const verifyAdminOTP = async (req, res) => {
           "Signup request not found or expired. Please signup again.",
       });
     }
+
+    if (!pendingAdmin.approvalVerifiedAt) {
+  return res.status(403).json({
+    success: false,
+    message: "First Admin approval is required before email verification.",
+  });
+}
    
 
     // --------------------------------
@@ -426,6 +478,108 @@ if (existingCustomer) {
   }
 };
 
+
+const verifyAdminApprovalOTP = async (req, res) => {
+  try {
+    if (!req.admin) {
+      return res.status(401).json({
+        success: false,
+        message: "Admin authentication required.",
+      });
+    }
+
+    const { email, otp } = req.body;
+
+    if (!email || !otp) {
+      return res.status(400).json({
+        success: false,
+        message: "Email and approval OTP are required.",
+      });
+    }
+
+    const setup = await AdminSetup.findOne({
+      setupName: "first-admin",
+      isCompleted: true,
+    });
+
+    if (!setup?.adminId) {
+      return res.status(403).json({
+        success: false,
+        message: "First Admin not found.",
+      });
+    }
+
+    if (String(setup.adminId) !== String(req.admin._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only First Admin can approve registrations.",
+      });
+    }
+
+    const pendingAdmin = await PendingAdminRegistration.findOne({
+      email: email.trim().toLowerCase(),
+      registrationType: "adminCreated",
+      expiresAt: { $gt: new Date() },
+    });
+
+    if (!pendingAdmin) {
+      return res.status(404).json({
+        success: false,
+        message: "Pending Admin registration not found.",
+      });
+    }
+
+    if (pendingAdmin.approvalVerifiedAt) {
+      return res.status(400).json({
+        success: false,
+        message: "Approval already verified.",
+      });
+    }
+
+    if (pendingAdmin.approvalOtpExpiresAt <= new Date()) {
+      return res.status(400).json({
+        success: false,
+        message: "Approval OTP expired.",
+      });
+    }
+
+    if (pendingAdmin.approvalOtpAttempts >= 3) {
+      return res.status(429).json({
+        success: false,
+        message: "Maximum approval OTP attempts reached.",
+      });
+    }
+
+    if (hashOTP(otp.trim()) !== pendingAdmin.approvalOtpHash) {
+      pendingAdmin.approvalOtpAttempts += 1;
+      await pendingAdmin.save();
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid approval OTP.",
+      });
+    }
+
+    pendingAdmin.approvalVerifiedAt = new Date();
+    pendingAdmin.approvalOtpExpiresAt = null;
+    pendingAdmin.approvalOtpHash = null;
+
+    await pendingAdmin.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Admin registration approved successfully.",
+    });
+
+  } catch (error) {
+    console.log("VERIFY ADMIN APPROVAL OTP ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
  
    
 const processAdminOTPResend = async (pendingAdmin, res) => {
@@ -1037,6 +1191,10 @@ admin.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 admin.otpPurpose = "forgotPasswordVerified";
 admin.otpAttempts = 0;
 
+// Revoke all existing Admin sessions
+admin.refreshToken = "";
+admin.tokenVersion += 1;
+
 await admin.save();
 
     return res.status(200).json({ success: true, message: "OTP verified successfully. You can now reset your password.", });
@@ -1560,6 +1718,17 @@ const resetAdminSetupForDevelopment = async (req, res) => {
 
     const { resetKey, confirmation } = req.body;
 
+    console.log("NODE_ENV:", process.env.NODE_ENV);
+console.log("RESET KEY EXISTS:", !!process.env.ADMIN_RESET_KEY);
+console.log(
+  "RESET KEY MATCH:",
+  resetKey === process.env.ADMIN_RESET_KEY
+);
+console.log(
+  "CONFIRMATION MATCH:",
+  confirmation === "RESET_ALL_ADMINS"
+);
+
     if (
       !process.env.ADMIN_RESET_KEY ||
       typeof resetKey !== "string" ||
@@ -1611,5 +1780,5 @@ const resetAdminSetupForDevelopment = async (req, res) => {
 
 
 module.exports = { createAdmin,verifyAdminOTP,resendFirstAdminOTP,resendAdminOTP,verifyFirstAdminOTP,
-  loginAdmin,getAdminProfile,logoutAdmin, refreshAdminToken,resetAdminSetupForDevelopment,
+  loginAdmin,getAdminProfile,logoutAdmin, refreshAdminToken,resetAdminSetupForDevelopment,verifyAdminApprovalOTP,
   forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword};

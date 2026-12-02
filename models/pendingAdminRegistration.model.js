@@ -69,6 +69,31 @@ registrationType: {
       default: null,
     },
 
+    approvalOtpHash: {
+  type: String,
+  default: null,
+},
+
+approvalOtpExpiresAt: {
+  type: Date,
+  default: null,
+},
+
+approvalOtpAttempts: {
+  type: Number,
+  default: 0,
+},
+
+approvalOtpResendAvailableAt: {
+  type: Date,
+  default: null,
+},
+
+approvalVerifiedAt: {
+  type: Date,
+  default: null,
+},
+
     expiresAt: {
       type: Date,
       required: true,
