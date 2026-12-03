@@ -1,11 +1,12 @@
 const express = require("express");
 const router = express.Router();
 const { adminProtect } = require("../middleware/adminAuth.middleware");
+const { adminLoginLimiter } = require("../middleware/adminLoginLimiter");
 
 
-const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,
-    logoutAdmin,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resetAdminSetupForDevelopment,
-    resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP} = require("../controllers/admin.controller");
+const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,verifyAdminTOTPLogin,
+    logoutAdmin,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resetAdminSetupForDevelopment,setupAdminBackupCodes,
+    resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP,setupAdminTOTP, verifyAdminTOTPSetup} = require("../controllers/admin.controller");
   const {getDashboardOverview,getSalesReport,getPendingOrders,getCancelledOrders,
     getLowStockProducts,getTopSellingProducts,getOrderStatusReport,} = require("../controllers/dashboard.controller");
 
@@ -22,7 +23,8 @@ router.post("/verify-admin-approval-otp", adminProtect, verifyAdminApprovalOTP);
 router.post("/resend-admin-otp", adminProtect, resendAdminOTP);
 
 // Login and token management
-router.post("/login", loginAdmin);
+router.post("/login", adminLoginLimiter, loginAdmin);
+router.post("/verify-totp-login", verifyAdminTOTPLogin);
 router.post("/refresh-token", refreshAdminToken);
 
 // Profile and account
@@ -30,6 +32,11 @@ router.get("/profile", adminProtect, getAdminProfile);
 router.get("/me", adminProtect, getCurrentAdmin);
 router.post("/logout", adminProtect, logoutAdmin);
 router.put("/change-password", adminProtect, changeAdminPassword);
+
+// Admin Authenticator 2FA
+router.post("/setup-totp", adminProtect, setupAdminTOTP);
+router.post("/verify-totp-setup", adminProtect, verifyAdminTOTPSetup);
+router.post("/setup-backup-codes", adminProtect, setupAdminBackupCodes);
 
 // Forgot password
 router.post("/forgot-password", forgotAdminPassword);

@@ -19,6 +19,7 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.5",
     "ioredis": "^6.1.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.8.0",
@@ -26,7 +27,10 @@
     "multer-storage-cloudinary": "^4.0.0",
     "node-cron": "^4.6.0",
     "nodemailer": "^9.0.5",
+    "otplib": "^12.0.1",
     "pdfkit": "^0.20.2",
+    "qrcode": "^1.5.4",
+    "rate-limit-redis": "^6.0.2",
     "redis": "^6.4.0",
     "resend": "^6.30.0",
     "slugify": "^1.6.9"

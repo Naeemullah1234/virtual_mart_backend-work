@@ -10,6 +10,8 @@ const { hashOTP } = require("../utils/otpHash");
 const { createEmailJob } = require("../services/emailJob.service");
 const AdminSetup = require("../models/adminSetup.model");
 const { verifyAdminSetupKey } = require("../utils/adminSetup");
+const { generateTOTPSetup, verifyTOTP } = require("../utils/adminTotp");
+const { encryptTOTPSecret, decryptTOTPSecret } = require("../utils/totpEncryption");
 
 
 const createAdmin = async (req, res) => {
@@ -711,6 +713,281 @@ const resendAdminOTP = async (req, res) => {
 
  
 
+const verifyAdminTOTPSetup = async (req, res) => {
+  try {
+    const { token } = req.body;
+
+    if (!/^\d{6}$/.test(String(token || ""))) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid 6-digit Authenticator OTP is required.",
+      });
+    }
+
+    const admin = await Admin.findById(req.admin._id)
+      .select("+totpSecret");
+
+    if (!admin || !admin.totpSecret) {
+      return res.status(400).json({
+        success: false,
+        message: "Please setup Authenticator first.",
+      });
+    }
+
+    if (admin.isTotpEnabled) {
+      return res.status(400).json({
+        success: false,
+        message: "Authenticator is already enabled.",
+      });
+    }
+
+    const secret = decryptTOTPSecret(admin.totpSecret);
+
+    if (!verifyTOTP(secret, token)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Authenticator OTP.",
+      });
+    }
+
+    admin.isTotpEnabled = true;
+    admin.totpEnabledAt = new Date();
+
+    await admin.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Authenticator 2FA enabled successfully.",
+    });
+
+  } catch (error) {
+    console.error("VERIFY ADMIN TOTP SETUP ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
+
+const setupAdminTOTP = async (req, res) => {
+  try {
+    const admin = await Admin.findById(req.admin._id)
+      .select("+totpSecret");
+
+    if (!admin) {
+      return res.status(404).json({
+        success: false,
+        message: "Admin not found.",
+      });
+    }
+
+    if (admin.isTotpEnabled) {
+      return res.status(400).json({
+        success: false,
+        message: "Authenticator is already enabled.",
+      });
+    }
+
+    const { secret, qrCode } = await generateTOTPSetup(
+      admin.email
+    );
+
+    admin.totpSecret = encryptTOTPSecret(secret);
+    await admin.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Scan this QR code with your Authenticator app.",
+      qrCode,
+      manualEntryKey: secret,
+    });
+
+  } catch (error) {
+    console.error("ADMIN TOTP SETUP ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
+
+ const generateAdminBackupCodes = () => {
+  return Array.from({ length: 10 }, () =>
+    crypto.randomBytes(5).toString("hex").toUpperCase()
+  );
+};
+  
+const setupAdminBackupCodes = async (req, res) => {
+  try {
+    const { token } = req.body;
+
+    if (!/^\d{6}$/.test(String(token || ""))) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid 6-digit Authenticator OTP is required.",
+      });
+    }
+
+    const admin = await Admin.findById(req.admin._id)
+      .select("+totpSecret +backupCodes");
+
+    if (!admin || !admin.isTotpEnabled || !admin.totpSecret) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enable Authenticator 2FA first.",
+      });
+    }
+
+    const secret = decryptTOTPSecret(admin.totpSecret);
+
+    if (!verifyTOTP(secret, token)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Authenticator OTP.",
+      });
+    }
+
+    const backupCodes = generateAdminBackupCodes();
+
+    admin.backupCodes = backupCodes.map((code) =>
+      crypto.createHash("sha256").update(code).digest("hex")
+    );
+
+    await admin.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Backup codes generated successfully. Save them securely; they will be shown only once.",
+      backupCodes,
+    });
+
+  } catch (error) {
+    console.error("ADMIN BACKUP CODE ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
+
+const verifyAdminTOTPLogin = async (req, res) => {
+  try {
+    const { challengeToken, token, backupCode } = req.body;
+
+    if (!challengeToken || (!token && !backupCode)) {
+      return res.status(400).json({
+        success: false,
+        message: "Challenge token and Authenticator OTP or backup code are required.",
+      });
+    }
+
+    const decoded = jwt.verify(
+      challengeToken,
+      process.env.ADMIN_TOTP_CHALLENGE_SECRET
+    );
+
+    if (decoded.role !== "admin" || decoded.purpose !== "admin-totp") {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid login challenge.",
+      });
+    }
+
+    const admin = await Admin.findById(decoded.id)
+      .select("+totpSecret +backupCodes");
+
+    if (!admin || !admin.isVerified || admin.isBlocked || !admin.isTotpEnabled) {
+      return res.status(401).json({
+        success: false,
+        message: "Admin verification failed.",
+      });
+    }
+
+    let verified = false;
+
+    if (token && /^\d{6}$/.test(String(token))) {
+      const secret = decryptTOTPSecret(admin.totpSecret);
+      verified = verifyTOTP(secret, token);
+    } else if (backupCode && typeof backupCode === "string") {
+      const hashedCode = crypto
+        .createHash("sha256")
+        .update(backupCode.trim().toUpperCase())
+        .digest("hex");
+
+      const result = await Admin.updateOne(
+        { _id: admin._id, backupCodes: hashedCode },
+        { $pull: { backupCodes: hashedCode } }
+      );
+
+      verified = result.modifiedCount === 1;
+    }
+
+    if (!verified) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid Authenticator OTP or backup code.",
+      });
+    }
+
+    if (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET) {
+      throw new Error("JWT secrets are not configured.");
+    }
+
+    const accessToken = jwt.sign(
+      {
+        id: admin._id,
+        role: "admin",
+        tokenVersion: admin.tokenVersion,
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" }
+    );
+
+    const refreshToken = jwt.sign(
+      {
+        id: admin._id,
+        role: "admin",
+        tokenVersion: admin.tokenVersion,
+      },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: "7d" }
+    );
+
+    admin.refreshToken = refreshToken;
+    admin.lastLogin = new Date();
+    await admin.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Admin login successful.",
+      accessToken,
+      refreshToken,
+      admin: {
+        id: admin._id,
+        firstName: admin.firstName,
+        lastName: admin.lastName,
+        email: admin.email,
+        phone: admin.phone,
+        avatar: admin.avatar,
+        role: admin.role,
+        isVerified: admin.isVerified,
+        lastLogin: admin.lastLogin,
+      },
+    });
+
+  } catch (error) {
+    console.log("ADMIN TOTP LOGIN ERROR:", error);
+
+    return res.status(401).json({
+      success: false,
+      message: "Invalid or expired login challenge.",
+    });
+  }
+};
+
    const loginAdmin = async (req, res) => {
   try {
 
@@ -732,7 +1009,6 @@ if (
 
     const normalizedEmail = email.trim().toLowerCase();
 
-
     const admin = await Admin.findOne({ email: normalizedEmail,});
 
     if (!admin) {
@@ -752,40 +1028,33 @@ if (
     if (!passwordMatch) {
       return res.status(401).json({ success: false,message: "Invalid email or password.",});}
 
-
-      if (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET) {
-  throw new Error("JWT secrets are not configured.");
+      if (!admin.isTotpEnabled || !admin.totpSecret) {
+  return res.status(403).json({
+    success: false,
+    message: "Authenticator setup is required for this Admin account.",
+  });
 }
 
- 
+if (!process.env.ADMIN_TOTP_CHALLENGE_SECRET) {
+  throw new Error("TOTP challenge secret is not configured.");
+}
 
-    const accessToken = jwt.sign({ 
-       id: admin._id,role: "admin", tokenVersion: admin.tokenVersion, },process.env.JWT_SECRET,{ expiresIn: "15m",});
-
-
-
-    const refreshToken = jwt.sign(
+const challengeToken = jwt.sign(
   {
     id: admin._id,
     role: "admin",
-    tokenVersion: admin.tokenVersion,
+    purpose: "admin-totp",
   },
-  process.env.JWT_REFRESH_SECRET,
-  { expiresIn: "7d" }
+  process.env.ADMIN_TOTP_CHALLENGE_SECRET,
+  { expiresIn: "5m" }
 );
 
-
-    admin.refreshToken = refreshToken;
-
-    admin.lastLogin = new Date();
-
-    await admin.save();
-
-
-    return res.status(200).json({ success: true, message: "Admin login successful.", accessToken, refreshToken,
-
-      admin: { id: admin._id, firstName: admin.firstName,lastName: admin.lastName,
-         email: admin.email, phone: admin.phone, avatar: admin.avatar, role: admin.role, isVerified: admin.isVerified, lastLogin: admin.lastLogin,},});
+return res.status(200).json({
+  success: true,
+  message: "Password verified. Authenticator OTP is required.",
+  requiresTOTP: true,
+  challengeToken,
+});
 
   } catch (error) {
 
@@ -1779,6 +2048,6 @@ console.log(
 
 
 
-module.exports = { createAdmin,verifyAdminOTP,resendFirstAdminOTP,resendAdminOTP,verifyFirstAdminOTP,
-  loginAdmin,getAdminProfile,logoutAdmin, refreshAdminToken,resetAdminSetupForDevelopment,verifyAdminApprovalOTP,
-  forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword};
+module.exports = { createAdmin,verifyAdminOTP,resendFirstAdminOTP,resendAdminOTP,verifyFirstAdminOTP,verifyAdminTOTPLogin,
+  loginAdmin,getAdminProfile,logoutAdmin, refreshAdminToken,resetAdminSetupForDevelopment,verifyAdminApprovalOTP,setupAdminBackupCodes,
+  forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,setupAdminTOTP,verifyAdminTOTPSetup};
