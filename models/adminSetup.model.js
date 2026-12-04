@@ -24,6 +24,16 @@ const adminSetupSchema = new mongoose.Schema(
       ref: "Admin",
       default: null,
     },
+    pendingRegistrationId: {
+  type: mongoose.Schema.Types.ObjectId,
+  ref: "PendingAdminRegistration",
+  default: null,
+},
+
+setupStartedAt: {
+  type: Date,
+  default: null,
+},
   },
   {
     timestamps: true,

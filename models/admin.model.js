@@ -34,27 +34,21 @@ otpPurpose: {type: String,enum: ["forgotPassword", "forgotPasswordVerified"],def
 
     tokenVersion: {type: Number,default: 0,},
 
-    totpSecret: {
-  type: String,
-  default: null,
-  select: false,
-},
-isTotpEnabled: {
-  type: Boolean,
-  default: false,
-},
-totpEnabledAt: {
-  type: Date,
-  default: null,
-},
-backupCodes: {
-  type: [String],
-  default: [],
-  select: false,
-},
+    totpSecret: {type: String,default: null,select: false,},
+
+     isTotpEnabled: {type: Boolean,default: false,},
+
+     totpEnabledAt: {type: Date,default: null,},
+
+    backupCodes: {type: [String],default: [],select: false,},
 
     lastLogin: {type: Date, default: null,},
+    
+    sessionExpiresAt: {type: Date,default: null,},
+
+     totpChallengeId: {type: String,default: null,select: false,},
  },
+ 
 
    { timestamps: true,},
 );

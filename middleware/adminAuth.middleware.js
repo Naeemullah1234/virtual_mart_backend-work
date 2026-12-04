@@ -69,6 +69,19 @@ const adminProtect = async (req, res, next) => {
   });
 }
 
+   // Absolute 12-hour session expiry check
+if (
+  !admin.sessionExpiresAt ||
+  admin.sessionExpiresAt.getTime() <= Date.now() ||
+  decoded.sessionExpiresAt !== admin.sessionExpiresAt.getTime()
+) {
+  return res.status(401).json({
+    success: false,
+    message: "Admin session expired. Please login again.",
+    code: "SESSION_EXPIRED",
+  });
+}
+
    req.admin = admin;
 
 

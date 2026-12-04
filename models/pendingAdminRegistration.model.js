@@ -14,6 +14,8 @@ const pendingAdminRegistrationSchema = new mongoose.Schema(
       trim: true,
     },
 
+    
+
     email: {
       type: String,
       required: true,
@@ -23,10 +25,11 @@ const pendingAdminRegistrationSchema = new mongoose.Schema(
     },
 
     phone: {
-      type: String,
-      required: true,
-      trim: true,
-    },
+  type: String,
+  required: true,
+  trim: true,
+  unique: true,
+},
 
     password: {
       type: String,
@@ -94,6 +97,31 @@ approvalVerifiedAt: {
   default: null,
 },
 
+emailOtpVerifiedAt: {
+  type: Date,
+  default: null,
+},
+
+totpSecretEncrypted: {
+  type: String,
+  default: null,
+  select: false,
+},
+
+totpVerifiedAt: {
+  type: Date,
+  default: null,
+},
+totpAttempts: {
+  type: Number,
+  default: 0,
+},
+
+approvalTotpVerifiedAt: {
+  type: Date,
+  default: null,
+},
+
     expiresAt: {
       type: Date,
       required: true,
@@ -101,6 +129,14 @@ approvalVerifiedAt: {
   },
   {
     timestamps: true,
+  }
+);
+
+pendingAdminRegistrationSchema.index(
+  { firstName: 1, lastName: 1 },
+  {
+    unique: true,
+    collation: { locale: "en", strength: 2 },
   }
 );
 

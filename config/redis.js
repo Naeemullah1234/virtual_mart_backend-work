@@ -38,7 +38,25 @@ const connectRedis = async () => {
   return redisClient;
 };
 
+// delete this before Diployment
+const resetAdminLoginAttempts = async () => {
+  if (process.env.NODE_ENV !== "development") {
+    throw new Error("Only available in development.");
+  }
+
+  await connectRedis();
+
+  const keys = await redisClient.keys("rl:*");
+
+  if (keys.length > 0) {
+    await redisClient.del(keys);
+  }
+
+  return keys.length;
+};
+
 module.exports = {
   redisClient,
   connectRedis,
+  resetAdminLoginAttempts,
 };
