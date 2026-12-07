@@ -22,6 +22,7 @@ const emailJobSchema = new mongoose.Schema(
   "sendOrderStatus",
   "sendInvoice",
   "sendAdminForgotPasswordOTP",
+  "adminLoginLockoutAlert",
 ],
     },
 

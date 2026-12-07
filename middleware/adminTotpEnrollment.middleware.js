@@ -22,7 +22,8 @@ const adminTotpEnrollmentProtect = async (req, res, next) => {
     if (
       decoded.role !== "admin" ||
       decoded.purpose !== "admin-totp-enrollment" ||
-      !decoded.id
+      !decoded.id ||
+      typeof decoded.challengeId !== "string"
     ) {
       return res.status(401).json({
         success: false,
@@ -31,7 +32,7 @@ const adminTotpEnrollmentProtect = async (req, res, next) => {
     }
 
     const admin = await Admin.findById(decoded.id)
-      .select("+totpSecret");
+  .select("+totpSecret +totpEnrollmentChallengeId +totpSetupAttempts");
 
     if (!admin || !admin.isVerified || admin.isBlocked) {
       return res.status(401).json({
@@ -40,12 +41,19 @@ const adminTotpEnrollmentProtect = async (req, res, next) => {
       });
     }
 
-    if (admin.isTotpEnabled) {
-      return res.status(400).json({
-        success: false,
-        message: "Authenticator is already enabled.",
-      });
-    }
+    if (admin.totpEnrollmentChallengeId !== decoded.challengeId) {
+  return res.status(401).json({
+    success: false,
+    message: "Enrollment session expired. Please login again.",
+  });
+}
+
+    if (admin.isTotpEnabled || admin.totpSetupAttempts >= 3) {
+  return res.status(401).json({
+    success: false,
+    message: "Authenticator setup expired. Please login again.",
+  });
+}
 
     req.admin = admin;
     next();

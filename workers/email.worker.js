@@ -8,14 +8,14 @@ const EmailJob = require("../models/emailJob.model");
 const PendingCustomerRegistration = require("../models/pendingCustomerRegistration.model");
 const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
 const Customer = require("../models/customer.model");
-const { sendOTPEmail } = require("../utils/sendEmail");
+const {sendOTPEmail,sendAdminLoginLockoutAlert,} = require("../utils/sendEmail");
 const { decryptPayload } = require("../utils/emailPayloadEncryption");
 const { hashOTP } = require("../utils/otpHash");
 const Admin = require("../models/admin.model");
 
+
 const LOCK_MINUTES = 10;
 const FAILED_RETENTION_DAYS = 7;
-
 const redisConnection = new IORedis({
   host: process.env.REDIS_HOST,
   port: Number(process.env.REDIS_PORT),
@@ -120,10 +120,28 @@ const lockRenewal = setInterval(async () => {
 lockRenewal.unref();
 
   try {
+
+    const payload = decryptPayload(emailJob.payloadEncrypted);
+
+if (jobType === "adminLoginLockoutAlert") {
+  const { email, lockUntil } = payload;
+  const parsedLockUntil = new Date(lockUntil);
+
+  if (
+    !email ||
+    email.trim().toLowerCase() !== emailJob.recipient ||
+    !lockUntil ||
+    Number.isNaN(parsedLockUntil.getTime())
+  ) {
+    throw new Error("Invalid admin lockout alert payload.");
+  }
+
+  await sendAdminLoginLockoutAlert(email, parsedLockUntil);
+} else {
+
   
 let otpRecord;
 
-const payload = decryptPayload(emailJob.payloadEncrypted);
 const { email, otp } = payload;
 
 if (jobType === "sendOTP") {
@@ -206,7 +224,7 @@ await sendOTPEmail(
     ? "forgotPassword"
     : "verification"
 );
-
+}
     // 6. Mark job completed only if we still own its lock
     const completed = await EmailJob.updateOne(
       {
@@ -325,6 +343,7 @@ const startEmailWorker = async () => {
     "sendAdminOTP",
     "sendAdminApprovalOTP",
     "sendAdminForgotPasswordOTP",
+    "adminLoginLockoutAlert"
   ].includes(job.name)
 ) {
   await processOTPEmail(job);

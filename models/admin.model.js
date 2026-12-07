@@ -24,11 +24,17 @@ const adminSchema = new mongoose.Schema(
 
     otpExpiresAt: { type: Date, default: null,},
 
-otpPurpose: {type: String,enum: ["forgotPassword", "forgotPasswordVerified"],default: null,},
+    otpPurpose: {type: String,enum: ["forgotPassword", "forgotPasswordVerified"],default: null,},
 
     otpResendAvailableAt: {type: Date,default: null,},
 
     isBlocked: {type: Boolean,default: false,},
+
+    loginFailedAttempts: {type: Number,default: 0,},
+
+     loginFailureWindowStartedAt: {type: Date,default: null,},
+
+    loginLockedUntil: {type: Date,default: null,},
 
     refreshToken: {type: String, default: "",},
 
@@ -47,6 +53,12 @@ otpPurpose: {type: String,enum: ["forgotPassword", "forgotPasswordVerified"],def
     sessionExpiresAt: {type: Date,default: null,},
 
      totpChallengeId: {type: String,default: null,select: false,},
+
+     totpChallengeAttempts: {type: Number,default: 0,select: false,},
+
+     totpSetupAttempts: {type: Number,default: 0,select: false,},
+
+     totpEnrollmentChallengeId: {type: String,default: null,select: false,},
  },
  
 

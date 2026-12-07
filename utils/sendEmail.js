@@ -40,7 +40,7 @@ const sendOTPEmail = async (email, otp, purpose = "verification") => {
           <h1 style="letter-spacing: 5px;">${otp}</h1>
 
           <p>
-            This OTP will expire in <strong>5 minutes</strong>.
+            This OTP will expire in <strong>2 minutes</strong>.
           </p>
 
           <p>Please do not share this OTP with anyone.</p>
@@ -54,6 +54,46 @@ const sendOTPEmail = async (email, otp, purpose = "verification") => {
 
   } catch (error) {
     console.log("EMAIL ERROR:", error.message);
+    throw error;
+  }
+};
+
+const sendAdminLoginLockoutAlert = async (email, lockUntil) => {
+  try {
+    const mailOptions = {
+      from: `"Check Mart Security" <${process.env.EMAIL_USER}>`,
+      to: email,
+      subject: "Admin Security Alert - Temporary Login Lockout",
+
+      html: `
+        <div style="font-family: Arial, sans-serif; color: #333;">
+          <h2>Check Mart Security Alert</h2>
+
+          <p>Your Admin account has been temporarily locked.</p>
+
+          <p>
+            Reason: 5 unsuccessful password attempts within 30 minutes.
+          </p>
+
+          <p>
+            Your account will automatically unlock at:
+            <strong>${new Date(lockUntil).toLocaleString()}</strong>
+          </p>
+
+          <p>
+            If you did not attempt these logins, please contact your
+            system administrator.
+          </p>
+
+          <p>Regards,<br>Check Mart Security Team</p>
+        </div>
+      `,
+    };
+
+    await transporter.sendMail(mailOptions);
+
+  } catch (error) {
+    console.log("ADMIN LOCKOUT EMAIL ERROR:", error.message);
     throw error;
   }
 };
@@ -175,5 +215,6 @@ html: `
 module.exports = {
   sendOTPEmail,
    sendInvoiceEmail,
-   sendOrderStatusEmail
+   sendOrderStatusEmail,
+   sendAdminLoginLockoutAlert
 };

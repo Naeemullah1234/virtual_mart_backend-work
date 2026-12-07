@@ -31,7 +31,7 @@ router.post("/verify-created-admin-totp", verifyCreatedAdminTOTP);
 
 // Login and token management
 router.post("/login", adminLoginLimiter, loginAdmin);
-router.post("/verify-totp-login", verifyAdminTOTPLogin);
+router.post("/verify-totp-login", adminLoginLimiter, verifyAdminTOTPLogin);
 router.post("/refresh-token", refreshAdminToken);
 
 // Profile and account
