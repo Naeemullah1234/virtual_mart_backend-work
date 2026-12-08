@@ -11,6 +11,7 @@ const cleanupOrphanImages = require("./utils/cleanupOrphanImages");
 const routes = require("./routes");
 const adminRoutes = require("./routes/admin.routes");
 const {startOrderNotificationRetry,} = require("./services/orderNotification.service");
+const recoverFirstAdminSetup = require("./utils/recoverFirstAdminSetup");
 const mongoose = require("mongoose");
 
 const app = express();
@@ -20,10 +21,7 @@ app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-app.use(
-  "/uploads",
-  express.static(path.join(__dirname, "uploads"))
-);
+app.use("/uploads",express.static(path.join(__dirname, "uploads")));
 
 // Routes
 app.use("/api/admins", adminRoutes);
@@ -67,8 +65,10 @@ const startServer = async () => {
     // 1. Connect MongoDB first
     await connectDB();
 
+    await recoverFirstAdminSetup();
+
     console.log("CONNECTED DATABASE:", mongoose.connection.name);
-console.log("CONNECTED HOST:", mongoose.connection.host);
+   console.log("CONNECTED HOST:", mongoose.connection.host);
 
     // Start MongoDB to Redis email dispatcher
 startEmailDispatcher();

@@ -13,6 +13,10 @@ const adminSetupSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    setupKeyDisabled: {
+  type: Boolean,
+  default: false,
+},
 
     completedAt: {
       type: Date,

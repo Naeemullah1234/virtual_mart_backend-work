@@ -112,6 +112,11 @@ totpVerifiedAt: {
   type: Date,
   default: null,
 },
+totpEnrollmentChallengeId: {
+  type: String,
+  default: null,
+  select: false,
+},
 totpAttempts: {
   type: Number,
   default: 0,

@@ -5,7 +5,7 @@ const { adminLoginLimiter } = require("../middleware/adminLoginLimiter");
 const { adminTotpEnrollmentProtect } = require("../middleware/adminTotpEnrollment.middleware");
 
 
-const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,verifyAdminTOTPLogin,setupCreatedAdminTOTP,
+const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,verifyAdminTOTPLogin,setupCreatedAdminTOTP,resendAdminApprovalOTP,
     logoutAdmin,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resetAdminSetupForDevelopment,setupAdminBackupCodes,setupFirstAdminTOTP,verifyCreatedAdminTOTP,
   verifyFirstAdminTOTPSetup,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP,setupAdminTOTP, verifyAdminTOTPSetup} = require("../controllers/admin.controller");
   const {getDashboardOverview,getSalesReport,getPendingOrders,getCancelledOrders,
@@ -24,6 +24,7 @@ router.post("/create-admin", adminProtect, createAdmin);
 router.post("/verify-admin-otp", adminProtect, verifyAdminOTP);
 router.post("/verify-admin-approval-otp", adminProtect, verifyAdminApprovalOTP);
 router.post("/resend-admin-otp", adminProtect, resendAdminOTP);
+router.post("/resend-admin-approval-otp",adminProtect,resendAdminApprovalOTP);
 
 // New Admin Authenticator enrollment
 router.post("/setup-created-admin-totp", setupCreatedAdminTOTP);

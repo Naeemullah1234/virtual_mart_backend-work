@@ -1,13 +1,28 @@
+
+const crypto = require("crypto");
+
 const isDevelopment = process.env.NODE_ENV === "development";
 
 const verifyAdminSetupKey = (providedKey) => {
   const setupKey = process.env.ADMIN_SETUP_KEY;
 
-  if (!setupKey || !providedKey) {
+  if (
+    typeof setupKey !== "string" ||
+    typeof providedKey !== "string" ||
+    !setupKey ||
+    !providedKey
+  ) {
     return false;
   }
 
-  return providedKey === setupKey;
+  const providedBuffer = Buffer.from(providedKey, "utf8");
+  const setupBuffer = Buffer.from(setupKey, "utf8");
+
+  if (providedBuffer.length !== setupBuffer.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(providedBuffer, setupBuffer);
 };
 
 module.exports = {

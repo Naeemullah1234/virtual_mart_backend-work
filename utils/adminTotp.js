@@ -23,6 +23,16 @@ const generateTOTPSetup = async (email) => {
   };
 };
 
+const regenerateTOTPQRCode = async (email, secret) => {
+  const otpauthUrl = authenticator.keyuri(
+    email,
+    "Check Mart Admin",
+    secret
+  );
+
+  return await QRCode.toDataURL(otpauthUrl);
+};
+
 const verifyTOTP = (secret, token) => {
   return authenticator.check(token, secret);
 };
@@ -30,4 +40,5 @@ const verifyTOTP = (secret, token) => {
 module.exports = {
   generateTOTPSetup,
   verifyTOTP,
+  regenerateTOTPQRCode
 };
