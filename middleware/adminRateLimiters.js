@@ -1,0 +1,56 @@
+
+const rateLimit = require("express-rate-limit");
+const { RedisStore } = require("rate-limit-redis");
+const { redisClient, connectRedis } = require("../config/redis");
+
+const createAdminLimiter = ({ windowMs, limit, prefix, message }) => {
+  return rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+
+    store: new RedisStore({
+      prefix,
+      sendCommand: async (...args) => {
+        await connectRedis();
+        return redisClient.sendCommand(args);
+      },
+    }),
+
+    handler: (req, res) => {
+      return res.status(429).json({
+        success: false,
+        message,
+      });
+    },
+  });
+};
+
+// ONLY FOR PRODUCTION
+const adminLoginLimiter = createAdminLimiter({
+  windowMs: 30 * 60 * 1000,
+  limit: 5,
+  prefix: "admin-login:",
+  message: "Too many login attempts. Please try again after 30 minutes.",
+});
+
+const adminPasswordResetLimiter = createAdminLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  prefix: "admin-password-reset:",
+  message: "Too many password reset requests. Please try again after 15 minutes.",
+});
+
+const adminPasswordVerificationLimiter = createAdminLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  prefix: "admin-password-verification:",
+  message: "Too many verification attempts. Please try again after 15 minutes.",
+});
+
+module.exports = {
+  adminLoginLimiter,
+  adminPasswordResetLimiter,
+  adminPasswordVerificationLimiter,
+};

@@ -71,4 +71,4 @@ const reviewUpload = (req, res, next) => {
   });
 };
 
-module.exports = reviewUpload;
+module.exports = require("./imageUpload").reviewUpload;

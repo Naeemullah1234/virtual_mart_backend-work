@@ -1,6 +1,16 @@
 
 const { createClient } = require("redis");
 
+
+  
+if (
+  !process.env.REDIS_HOST ||
+  !process.env.REDIS_PORT ||
+  !process.env.REDIS_PASSWORD
+) {
+  throw new Error("Redis environment variables are missing.");
+}
+
 const redisClient = createClient({
   username: process.env.REDIS_USERNAME,
   password: process.env.REDIS_PASSWORD,

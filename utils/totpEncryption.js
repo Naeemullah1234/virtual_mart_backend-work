@@ -1,6 +1,11 @@
 const crypto = require("crypto");
 
 const getEncryptionKey = () => {
+  const keyHex = process.env.TOTP_ENCRYPTION_KEY || "";
+
+if (!/^[a-f0-9]{64}$/i.test(keyHex)) {
+  throw new Error("TOTP encryption key must be exactly 64 hexadecimal characters.");
+}
   const key = Buffer.from(
     process.env.TOTP_ENCRYPTION_KEY || "",
     "hex"
@@ -32,6 +37,16 @@ const encryptTOTPSecret = (secret) => {
 
 const decryptTOTPSecret = (encryptedData) => {
   const [iv, authTag, encrypted] = encryptedData.split(":");
+  if (
+  !iv ||
+  !authTag ||
+  !encrypted ||
+  !/^[a-f0-9]{24}$/i.test(iv) ||
+  !/^[a-f0-9]{32}$/i.test(authTag) ||
+  !/^(?:[a-f0-9]{2})+$/i.test(encrypted)
+) {
+  throw new Error("Invalid encrypted TOTP data.");
+}
 
   const decipher = crypto.createDecipheriv(
     "aes-256-gcm",

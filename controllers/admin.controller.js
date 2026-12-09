@@ -1921,20 +1921,40 @@ const sessionPayload = {
 const accessToken = jwt.sign(
   sessionPayload,
   process.env.JWT_SECRET,
-  { expiresIn: "15m" }
+  { expiresIn: "5m", algorithm: "HS256" }
 );
 
 const refreshToken = jwt.sign(
   sessionPayload,
   process.env.JWT_REFRESH_SECRET,
-  { expiresIn: "12h" }
+  { expiresIn: "5m", algorithm: "HS256" }
 );
 
-admin.refreshToken = refreshToken;
-admin.sessionExpiresAt = sessionExpiresAt;
-admin.lastLogin = new Date();
+    const updatedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: admin._id,
+    tokenVersion: admin.tokenVersion,
+    totpChallengeId: null,
+    isVerified: true,
+    isBlocked: false,
+    isTotpEnabled: true,
+  },
+  {
+    $set: {
+      refreshToken,
+      sessionExpiresAt,
+      lastLogin: new Date(),
+    },
+  },
+  { new: true }
+);
 
-await admin.save();
+if (!updatedAdmin) {
+  return res.status(401).json({
+    success: false,
+    message: "Admin login verification failed. Please login again.",
+  });
+}
 
     return res.status(200).json({
       success: true,
@@ -1973,7 +1993,7 @@ await admin.save();
 if (
   typeof email !== "string" ||
   typeof password !== "string" ||
-  !email.trim() ||
+  !validateEmail(email) ||
   !password
 ) {
   return res.status(400).json({
@@ -2148,7 +2168,7 @@ const enrollmentToken = jwt.sign(
     challengeId: enrollmentChallengeId,
   },
   process.env.ADMIN_TOTP_CHALLENGE_SECRET,
-  { expiresIn: "10m" }
+ { expiresIn: "10m", algorithm: "HS256" }
 );
 
   return res.status(200).json({
@@ -2192,7 +2212,7 @@ const challengeToken = jwt.sign(
     challengeId,
   },
   process.env.ADMIN_TOTP_CHALLENGE_SECRET,
-  { expiresIn: "5m" }
+ { expiresIn: "10m", algorithm: "HS256" }
 );
 
 
@@ -2318,10 +2338,11 @@ const refreshAdminToken = async (req, res) => {
       throw new Error("JWT secrets are not configured.");
     }
 
-    const decoded = jwt.verify(
-      refreshToken,
-      process.env.JWT_REFRESH_SECRET
-    );
+   const decoded = jwt.verify(
+  refreshToken,
+  process.env.JWT_REFRESH_SECRET,
+  { algorithms: ["HS256"] }
+);
 
     if (
       !decoded.id ||
@@ -2387,6 +2408,7 @@ const accessToken = jwt.sign(
   process.env.JWT_SECRET,
   {
     expiresIn: Math.min(15 * 60, remainingSeconds),
+    algorithm: "HS256",
   }
 );
 
@@ -2394,7 +2416,7 @@ const newRefreshToken = jwt.sign(
   sessionPayload,
   process.env.JWT_REFRESH_SECRET,
   {
-    expiresIn: remainingSeconds,
+    expiresIn: remainingSeconds,algorithm: "HS256",
   }
 );
     // Atomic refresh token rotation
@@ -2537,13 +2559,22 @@ if (!updatedAdmin) {
         maxAttempts: 5,
       });
     } catch (emailError) {
-      admin.otp = null;
-      admin.otpExpiresAt = null;
-      admin.otpPurpose = null;
-      admin.otpResendAvailableAt = null;
-
-      await admin.save();
-
+     await Admin.updateOne(
+  {
+    _id: admin._id,
+    otp: hashOTP(otp),
+    otpPurpose: "forgotPassword",
+  },
+  {
+    $set: {
+      otp: null,
+      otpExpiresAt: null,
+      otpPurpose: null,
+      otpAttempts: 0,
+      otpResendAvailableAt: null,
+    },
+  }
+);
       throw emailError;
     }
 
@@ -2627,6 +2658,9 @@ if (admin.otpExpiresAt <= now) {
         otpExpiresAt: null,
         otpPurpose: null,
         otpAttempts: 0,
+        resetToken: null,
+        resetTokenExpiresAt: null,
+
       },
     }
   );
@@ -2680,6 +2714,9 @@ if (hashOTP(normalizedOTP) !== admin.otp) {
           otpExpiresAt: null,
           otpPurpose: null,
           otpAttempts: 0,
+          resetToken: null,
+          resetTokenExpiresAt: null,
+          
         },
       }
     );
@@ -2690,26 +2727,54 @@ if (hashOTP(normalizedOTP) !== admin.otp) {
     });
   }
 
-  return res.status(400).json({
+  return res.status(200).json({
+  success: true,
+  message: "If the account and OTP are valid, password reset can continue.",
+});
+}
+   
+   const resetToken = crypto.randomBytes(32).toString("hex");
+const resetTokenHash = hashOTP(resetToken);
+const resetTokenExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+const verifiedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: admin._id,
+    otp: admin.otp,
+    otpPurpose: "forgotPassword",
+    otpExpiresAt: { $gt: new Date() },
+    otpAttempts: { $lt: 3 },
+  },
+  {
+    $set: {
+      otp: null,
+      otpExpiresAt: null,
+      otpPurpose: "forgotPasswordVerified",
+      otpAttempts: 0,
+      otpResendAvailableAt: null,
+      resetToken: resetTokenHash,
+      resetTokenExpiresAt,
+      refreshToken: "",
+    },
+    $inc: {
+      tokenVersion: 1,
+    },
+  },
+  { new: true }
+);
+
+if (!verifiedAdmin) {
+  return res.status(409).json({
     success: false,
-    message: "Invalid OTP.",
-    remainingAttempts: 3 - failedAttempt.otpAttempts,
+    message: "OTP is no longer valid. Please request a new OTP.",
   });
 }
 
-
-    admin.otp = null;
-admin.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
-admin.otpPurpose = "forgotPasswordVerified";
-admin.otpAttempts = 0;
-
-// Revoke all existing Admin sessions
-admin.refreshToken = "";
-admin.tokenVersion += 1;
-
-await admin.save();
-
-    return res.status(200).json({ success: true, message: "OTP verified successfully. You can now reset your password.", });
+   return res.status(200).json({
+  success: true,
+  message: "OTP verified successfully. You can now reset your password.",
+  resetToken,
+});
 
   } catch (error) {
 
@@ -2718,11 +2783,24 @@ await admin.save();
 const resetAdminPassword = async (req, res) => {
   try {
 
-    const { email,newPassword,confirmPassword,} = req.body;
+   const { email, resetToken, newPassword, confirmPassword } = req.body;
 
 
-    if (!email || !newPassword || !confirmPassword) {
-      return res.status(400).json({  success: false,  message: "Email, new password and confirm password are required.", }); }
+    if (
+  typeof email !== "string" ||
+  !validateEmail(email) ||
+  typeof resetToken !== "string" ||
+  !/^[a-f0-9]{64}$/.test(resetToken) ||
+  typeof newPassword !== "string" ||
+  typeof confirmPassword !== "string" ||
+  !newPassword ||
+  !confirmPassword
+) {
+  return res.status(400).json({
+    success: false,
+    message: "Valid email, reset token and passwords are required.",
+  });
+}
 
 
     if (newPassword !== confirmPassword) {
@@ -2736,48 +2814,68 @@ const resetAdminPassword = async (req, res) => {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-
-    const admin = await Admin.findOne({ email: normalizedEmail, });
-
-    if (!admin) {
-      return res.status(404).json({  success: false, message: "Admin not found.",}); }
+    const admin = await Admin.findOne({
+  email: normalizedEmail,
+}).select("+resetToken +resetTokenExpiresAt");
 
 
-    if (admin.isBlocked) {  return res.status(403).json({  success: false, message: "Your admin account has been blocked.",}); }
-
-
-    if (admin.otpPurpose !== "forgotPasswordVerified") {
-      return res.status(400).json({ success: false, message: "Please verify the OTP before resetting your password.", }); }
-
-      if (
-  !admin.otpExpiresAt ||
-  admin.otpExpiresAt <= new Date()
-) {
-  admin.otp = null;
-  admin.otpExpiresAt = null;
-  admin.otpPurpose = null;
-  admin.otpAttempts = 0;
-
-  await admin.save();
-
+    if (!admin || !admin.isVerified || admin.isBlocked) {
   return res.status(400).json({
     success: false,
-    message: "Password reset session has expired. Please verify OTP again.",
+    message: "Invalid or expired password reset session.",
   });
 }
 
-    const hashedPassword = await bcrypt.hash( newPassword,10 );
+     const resetTokenHash = hashOTP(resetToken);
 
-    admin.password = hashedPassword;
-    admin.refreshToken = "";
-    admin.tokenVersion += 1;
-    admin.otp = null;
-    admin.otpExpiresAt = null;
-    admin.otpPurpose = null;
-    admin.otpResendAvailableAt = null;
-    admin.otpAttempts = 0;
+if (
+  admin.otpPurpose !== "forgotPasswordVerified" ||
+  !admin.resetToken ||
+  admin.resetToken !== resetTokenHash ||
+  !admin.resetTokenExpiresAt ||
+  admin.resetTokenExpiresAt <= new Date()
+) {
+  return res.status(400).json({
+    success: false,
+    message: "Invalid or expired password reset session.",
+  });
+}
 
-    await admin.save();
+     const hashedPassword = await bcrypt.hash(newPassword, 10);
+const now = new Date();
+
+const updatedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: admin._id,
+    resetToken: resetTokenHash,
+    resetTokenExpiresAt: { $gt: now },
+    otpPurpose: "forgotPasswordVerified",
+    isVerified: true,
+    isBlocked: false,
+  },
+  {
+    $set: {
+      password: hashedPassword,
+      refreshToken: "",
+      resetToken: null,
+      resetTokenExpiresAt: null,
+      otp: null,
+      otpExpiresAt: null,
+      otpPurpose: null,
+      otpResendAvailableAt: null,
+      otpAttempts: 0,
+    },
+    $inc: { tokenVersion: 1 },
+  },
+  { new: true }
+);
+
+if (!updatedAdmin) {
+  return res.status(400).json({
+    success: false,
+    message: "Invalid or expired password reset session.",
+  });
+}
 
     return res.status(200).json({ success: true, message: "Password reset successfully. Please login again.", });
 
@@ -2790,75 +2888,71 @@ const resetAdminPassword = async (req, res) => {
   try {
     const { email } = req.body;
 
-    if (!email) {
-      return res.status(400).json({
-        success: false,
-        message: "Email is required.",
-      });
-    }
+if (typeof email !== "string" || !validateEmail(email)) {
+  return res.status(400).json({
+    success: false,
+    message: "Please provide a valid email address.",
+  });
+}
 
-    const normalizedEmail = email.trim().toLowerCase();
+const normalizedEmail = email.trim().toLowerCase();
 
     const admin = await Admin.findOne({
-      email: normalizedEmail,
-    });
+  email: normalizedEmail,
+})
 
-    if (!admin) {
-      return res.status(404).json({
-        success: false,
-        message: "Admin not found.",
-      });
-    }
-
-    if (!admin.isVerified) {
-      return res.status(403).json({
-        success: false,
-        message: "Please verify your email first.",
-      });
-    }
-
-    if (admin.isBlocked) {
-      return res.status(403).json({
-        success: false,
-        message: "Your admin account has been blocked.",
-      });
-    }
-
+    if (!admin || !admin.isVerified || admin.isBlocked) {
+  return res.status(200).json({
+    success: true,
+    message: "If the account is eligible, a password reset OTP will be sent.",
+  });
+}
     if (
-      admin.otpPurpose === "forgotPasswordVerified" &&
-      admin.otpExpiresAt &&
-      admin.otpExpiresAt > new Date()
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "OTP has already been verified. Now you can reset your password.",
-      });
-    }
+  admin.otpPurpose === "forgotPasswordVerified" &&
+  admin.resetTokenExpiresAt &&
+  admin.resetTokenExpiresAt > new Date()
+) {
+  return res.status(400).json({
+    success: false,
+    message: "OTP has already been verified. Now you can reset your password.",
+  });
+}
 
-    if (
-      admin.otpResendAvailableAt &&
-      new Date() < admin.otpResendAvailableAt
-    ) {
-      const remainingSeconds = Math.ceil(
-        (admin.otpResendAvailableAt.getTime() - Date.now()) / 1000
-      );
+   const now = new Date();
+const otp = generateOTP();
+const otpExpiresAt = new Date(now.getTime() + 2 * 60 * 1000);
 
-      return res.status(429).json({
-        success: false,
-        message: `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
-      });
-    }
+const updatedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: admin._id,
+    isVerified: true,
+    isBlocked: false,
+    $or: [
+      { otpResendAvailableAt: null },
+      { otpResendAvailableAt: { $lte: now } },
+    ],
+  },
+  {
+    $set: {
+      otp: hashOTP(otp),
+      otpExpiresAt,
+      otpPurpose: "forgotPassword",
+      otpAttempts: 0,
+      otpResendAvailableAt: new Date(now.getTime() + 60 * 1000),
+      resetToken: null,
+      resetTokenExpiresAt: null,
+    },
+  },
+  { new: true }
+);
 
-    const otp = generateOTP();
-    const otpExpiresAt = new Date(Date.now() + 2 * 60 * 1000);
-
-    admin.otp = hashOTP(otp);
-    admin.otpExpiresAt = otpExpiresAt;
-    admin.otpPurpose = "forgotPassword";
-    admin.otpAttempts = 0;
-    admin.otpResendAvailableAt = new Date(Date.now() + 60 * 1000);
-
-    await admin.save();
+if (!updatedAdmin) {
+  return res.status(429).json({
+    success: false,
+    message: "Please wait before requesting another OTP.",
+  });
+}
+    
 
     try {
       await createEmailJob({
@@ -2873,14 +2967,22 @@ const resetAdminPassword = async (req, res) => {
         maxAttempts: 5,
       });
     } catch (emailError) {
-      admin.otp = null;
-      admin.otpExpiresAt = null;
-      admin.otpPurpose = null;
-      admin.otpAttempts = 0;
-      admin.otpResendAvailableAt = null;
-
-      await admin.save();
-
+      await Admin.updateOne(
+  {
+    _id: updatedAdmin._id,
+    otp: hashOTP(otp),
+    otpPurpose: "forgotPassword",
+  },
+  {
+    $set: {
+      otp: null,
+      otpExpiresAt: null,
+      otpPurpose: null,
+      otpAttempts: 0,
+      otpResendAvailableAt: null,
+    },
+  }
+);
       throw emailError;
     }
 
@@ -2956,13 +3058,32 @@ const changeAdminPassword = async (req, res) => {
 
     const hashedPassword = await bcrypt.hash( newPassword, 10 );
 
-    admin.password = hashedPassword;
+   
+      const updatedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: adminId,
+    password: admin.password,
+    isBlocked: false,
+  },
+  {
+    $set: {
+      password: hashedPassword,
+      refreshToken: "",
+      sessionExpiresAt: null,
+    },
+    $inc: {
+      tokenVersion: 1,
+    },
+  },
+  { new: true }
+);
 
-    admin.refreshToken = "";
-    admin.tokenVersion += 1;
-
-    await admin.save();
-
+if (!updatedAdmin) {
+  return res.status(409).json({
+    success: false,
+    message: "Password or account status changed. Please login again.",
+  });
+}
   
 
     return res.status(200).json({ success: true, message: "Password changed successfully. Please login again.",});

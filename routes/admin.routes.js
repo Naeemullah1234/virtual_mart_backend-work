@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const { adminProtect } = require("../middleware/adminAuth.middleware");
-const { adminLoginLimiter } = require("../middleware/adminLoginLimiter");
+const {adminLoginLimiter,adminPasswordResetLimiter,adminPasswordVerificationLimiter,} = require("../middleware/adminRateLimiters");
 const { adminTotpEnrollmentProtect } = require("../middleware/adminTotpEnrollment.middleware");
 
 
@@ -39,7 +39,8 @@ router.post("/refresh-token", refreshAdminToken);
 router.get("/profile", adminProtect, getAdminProfile);
 router.get("/me", adminProtect, getCurrentAdmin);
 router.post("/logout", adminProtect, logoutAdmin);
-router.put("/change-password", adminProtect, changeAdminPassword);
+router.put("/change-password",adminProtect,adminPasswordVerificationLimiter,changeAdminPassword);
+
 
 // Admin Authenticator 2FA
 router.post("/setup-totp", adminTotpEnrollmentProtect, setupAdminTOTP);
@@ -47,10 +48,10 @@ router.post("/verify-totp-setup", adminTotpEnrollmentProtect, verifyAdminTOTPSet
 router.post("/setup-backup-codes", adminProtect, setupAdminBackupCodes);
 
 // Forgot password
-router.post("/forgot-password", forgotAdminPassword);
-router.post("/verify-forgot-password-otp", verifyForgotPasswordOTP);
-router.post("/reset-password", resetAdminPassword);
-router.post("/resend-forgot-password-otp", resendForgotPasswordOTP);
+router.post("/forgot-password", adminPasswordResetLimiter, forgotAdminPassword);
+router.post("/verify-forgot-password-otp", adminPasswordVerificationLimiter, verifyForgotPasswordOTP);
+router.post("/reset-password", adminPasswordVerificationLimiter, resetAdminPassword);
+router.post("/resend-forgot-password-otp", adminPasswordResetLimiter, resendForgotPasswordOTP);
 
 // Dashboard
 router.get("/dashboard", adminProtect, getDashboardOverview);
