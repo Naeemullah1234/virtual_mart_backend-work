@@ -40,17 +40,9 @@ const adminSchema = new mongoose.Schema(
 
     tokenVersion: {type: Number,default: 0,},
 
-    resetToken: {
-  type: String,
-  default: null,
-  select: false,
-},
+    resetToken: {type: String,default: null,select: false,},
 
-resetTokenExpiresAt: {
-  type: Date,
-  default: null,
-  select: false,
-},
+    resetTokenExpiresAt: {type: Date,default: null,select: false,},
 
     totpSecret: {type: String,default: null,select: false,},
 
@@ -61,7 +53,11 @@ resetTokenExpiresAt: {
     backupCodes: {type: [String],default: [],select: false,},
 
     lastLogin: {type: Date, default: null,},
-    
+
+    lastTotpLoginStep: {type: Number,default: -1,select: false,},
+
+    lastTotpApprovalStep: {type: Number,default: -1,select: false,},
+     
     sessionExpiresAt: {type: Date,default: null,},
 
      totpChallengeId: {type: String,default: null,select: false,},

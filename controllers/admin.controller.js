@@ -10,7 +10,7 @@ const { hashOTP } = require("../utils/otpHash");
 const { createEmailJob } = require("../services/emailJob.service");
 const AdminSetup = require("../models/adminSetup.model");
 const { verifyAdminSetupKey } = require("../utils/adminSetup");
-const {generateTOTPSetup,regenerateTOTPQRCode,verifyTOTP,} = require("../utils/adminTotp");
+const {generateTOTPSetup,regenerateTOTPQRCode,verifyTOTP, verifyTOTPWithStep,} = require("../utils/adminTotp");
 const { encryptTOTPSecret, decryptTOTPSecret } = require("../utils/totpEncryption");
 
 
@@ -214,12 +214,17 @@ if (adminCount > 0) {
     ? await Admin.findById(setup.adminId)
     : null;
 
-  if (!firstAdmin) {
-    return res.status(404).json({
-      success: false,
-      message: "First Admin not found.",
-    });
-  }
+ if (
+  !firstAdmin ||
+  !firstAdmin.isVerified ||
+  firstAdmin.isBlocked ||
+  !firstAdmin.isTotpEnabled
+) {
+  return res.status(403).json({
+    success: false,
+    message: "First Admin is not authorized to register another Admin.",
+  });
+}
 
   approvalOtp = generateOTP();
   approvalOtpExpiresAt = new Date(Date.now() + 2 * 60 * 1000);
@@ -364,32 +369,56 @@ if (adminCount === 0) {
 }
 
 
-await createEmailJob({
-  jobId: crypto.randomUUID(),
-  type: "sendAdminOTP",
-  recipient: normalizedEmail,
-  payload: {
-    email: normalizedEmail,
-    otp,
-  },
-  jobExpiresAt: otpExpiresAt,
-  maxAttempts: 5,
-});
 
-
-if (approvalOtp && firstAdmin) {
+try {
   await createEmailJob({
     jobId: crypto.randomUUID(),
-    type: "sendAdminApprovalOTP",
-    recipient: firstAdmin.email,
+    type: "sendAdminOTP",
+    recipient: normalizedEmail,
     payload: {
       email: normalizedEmail,
-      otp: approvalOtp,
+      otp,
     },
-    jobExpiresAt: approvalOtpExpiresAt,
+    jobExpiresAt: otpExpiresAt,
     maxAttempts: 5,
   });
+
+  if (approvalOtp && firstAdmin) {
+    await createEmailJob({
+      jobId: crypto.randomUUID(),
+      type: "sendAdminApprovalOTP",
+      recipient: firstAdmin.email,
+      payload: {
+        email: normalizedEmail,
+        otp: approvalOtp,
+      },
+      jobExpiresAt: approvalOtpExpiresAt,
+      maxAttempts: 5,
+    });
+  }
+} catch (emailError) {
+  await PendingAdminRegistration.deleteOne({
+    _id: pendingRegistration._id,
+  });
+
+  if (adminCount === 0) {
+    await AdminSetup.updateOne(
+      {
+        setupName: "first-admin",
+        pendingRegistrationId: pendingRegistration._id,
+      },
+      {
+        $set: {
+          pendingRegistrationId: null,
+          setupStartedAt: null,
+        },
+      }
+    );
+  }
+
+  throw emailError;
 }
+
 
 
     // --------------------------------
@@ -434,11 +463,11 @@ const verifyAdminOTP = async (req, res) => {
     const { email, otp } = req.body;
 
     if (
-      typeof email !== "string" ||
-      typeof otp !== "string" ||
-      !email.trim() ||
-      !otp.trim()
-    ) {
+  typeof email !== "string" ||
+  typeof otp !== "string" ||
+  !validateEmail(email) ||
+  !/^\d{6}$/.test(otp.trim())
+) {
       return res.status(400).json({
         success: false,
         message: "Valid email and OTP are required.",
@@ -635,7 +664,7 @@ const enrollmentToken = jwt.sign(
     challengeId: enrollmentChallengeId,
   },
   process.env.ADMIN_TOTP_CHALLENGE_SECRET,
-  { expiresIn: "10m" }
+  { expiresIn: "10m", algorithm: "HS256" }
 );
 
     res.set("Cache-Control", "no-store");
@@ -668,10 +697,11 @@ const setupCreatedAdminTOTP = async (req, res) => {
       });
     }
 
-    const decoded = jwt.verify(
-      authHeader.split(" ")[1],
-      process.env.ADMIN_TOTP_CHALLENGE_SECRET
-    );
+   const decoded = jwt.verify(
+  authHeader.split(" ")[1],
+  process.env.ADMIN_TOTP_CHALLENGE_SECRET,
+  { algorithms: ["HS256"] }
+);
 
     if (
      decoded.role !== "admin" ||
@@ -769,8 +799,28 @@ if (
       pendingAdmin.email
     );
 
-    pendingAdmin.totpSecretEncrypted = encryptTOTPSecret(secret);
-    await pendingAdmin.save();
+    const savedPending = await PendingAdminRegistration.findOneAndUpdate(
+  {
+    _id: pendingAdmin._id,
+    totpEnrollmentChallengeId: decoded.challengeId,
+    totpSecretEncrypted: null,
+    totpVerifiedAt: null,
+    expiresAt: { $gt: new Date() },
+  },
+  {
+    $set: {
+      totpSecretEncrypted: encryptTOTPSecret(secret),
+    },
+  },
+  { new: true }
+);
+
+if (!savedPending) {
+  return res.status(409).json({
+    success: false,
+    message: "Authenticator setup already started. Please try again.",
+  });
+}
 
     res.set("Cache-Control", "no-store");
 
@@ -811,10 +861,11 @@ const verifyCreatedAdminTOTP = async (req, res) => {
       });
     }
 
-    const decoded = jwt.verify(
-      authHeader.split(" ")[1],
-      process.env.ADMIN_TOTP_CHALLENGE_SECRET
-    );
+   const decoded = jwt.verify(
+  authHeader.split(" ")[1],
+  process.env.ADMIN_TOTP_CHALLENGE_SECRET,
+  { algorithms: ["HS256"] }
+);
 
     if (
     decoded.role !== "admin" ||
@@ -1244,13 +1295,15 @@ const verifyAdminApprovalOTP = async (req, res) => {
     }
 
     const firstAdmin = await Admin.findById(setup.adminId)
-      .select("+totpSecret");
+      .select("+totpSecret +lastTotpApprovalStep");
 
-    if (
-      !firstAdmin ||
-      !firstAdmin.isTotpEnabled ||
-      !firstAdmin.totpSecret
-    ) {
+     if (
+  !firstAdmin ||
+  !firstAdmin.isVerified ||
+  firstAdmin.isBlocked ||
+  !firstAdmin.isTotpEnabled ||
+  !firstAdmin.totpSecret
+) {
       return res.status(403).json({
         success: false,
         message: "First Admin Authenticator is not enabled.",
@@ -1331,9 +1384,11 @@ const verifyAdminApprovalOTP = async (req, res) => {
 
 
     // Verify First Admin's own Authenticator code
-    const decryptedSecret = decryptTOTPSecret(firstAdmin.totpSecret);
 
-   if (!verifyTOTP(decryptedSecret, totpToken.trim())) {
+     const decryptedSecret = decryptTOTPSecret(firstAdmin.totpSecret);
+const acceptedStep = verifyTOTPWithStep(decryptedSecret, totpToken.trim());
+
+if (acceptedStep === null) {
   const failed = await recordApprovalFailure();
 
   if (!failed || failed.approvalOtpAttempts >= 3) {
@@ -1350,6 +1405,29 @@ const verifyAdminApprovalOTP = async (req, res) => {
   });
 }
 
+const consumedStep = await Admin.findOneAndUpdate(
+  {
+    _id: firstAdmin._id,
+    isVerified: true,
+    isBlocked: false,
+    isTotpEnabled: true,
+    $or: [
+      { lastTotpApprovalStep: { $lt: acceptedStep } },
+      { lastTotpApprovalStep: { $exists: false } },
+    ],
+  },
+  {
+    $set: { lastTotpApprovalStep: acceptedStep },
+  },
+  { new: true }
+);
+
+if (!consumedStep) {
+  return res.status(409).json({
+    success: false,
+    message: "Authenticator code already used. Please wait for a new code.",
+  });
+}
     // Both verifications successful
     
      const verifiedAt = new Date();
@@ -1397,9 +1475,10 @@ if (!approvalClaim) {
 };
    
 
-const processAdminOTPResend = async (pendingAdmin, res) => {
+  const processAdminOTPResend = async (pendingAdmin, res) => {
   const now = new Date();
   const otp = generateOTP();
+  const otpHash = hashOTP(otp);
   const otpExpiresAt = new Date(now.getTime() + 2 * 60 * 1000);
   const resendAvailableAt = new Date(now.getTime() + 60 * 1000);
 
@@ -1414,7 +1493,7 @@ const processAdminOTPResend = async (pendingAdmin, res) => {
     },
     {
       $set: {
-        otpHash: hashOTP(otp),
+        otpHash,
         otpExpiresAt,
         otpAttempts: 0,
         otpResendAvailableAt: resendAvailableAt,
@@ -1450,6 +1529,7 @@ const processAdminOTPResend = async (pendingAdmin, res) => {
     });
   }
 
+   try {
   await createEmailJob({
     jobId: crypto.randomUUID(),
     type: "sendAdminOTP",
@@ -1461,6 +1541,24 @@ const processAdminOTPResend = async (pendingAdmin, res) => {
     jobExpiresAt: otpExpiresAt,
     maxAttempts: 5,
   });
+} catch (emailError) {
+  await PendingAdminRegistration.updateOne(
+    {
+      _id: updatedPendingAdmin._id,
+      otpHash,
+    },
+    {
+      $set: {
+        otpHash: null,
+        otpExpiresAt: null,
+        otpAttempts: 0,
+        otpResendAvailableAt: null,
+      },
+    }
+  );
+
+  throw emailError;
+}
 
   return res.status(200).json({
     success: true,
@@ -1474,12 +1572,12 @@ const resendFirstAdminOTP = async (req, res) => {
   try {
     const { email } = req.body;
 
-    if (!email) {
-      return res.status(400).json({
-        success: false,
-        message: "Email is required.",
-      });
-    }
+   if (typeof email !== "string" || !validateEmail(email)) {
+  return res.status(400).json({
+    success: false,
+    message: "Please provide a valid email address.",
+  });
+}
 
     const normalizedEmail = email.trim().toLowerCase();
 
@@ -1579,7 +1677,7 @@ const verifyAdminTOTPSetup = async (req, res) => {
     }
 
     const admin = await Admin.findById(req.admin._id)
-  .select("+totpSecret +totpSetupAttempts");
+  .select("+totpSecret +totpSetupAttempts +totpEnrollmentChallengeId");
 
     if (!admin || !admin.totpSecret) {
       return res.status(400).json({
@@ -1649,12 +1747,31 @@ const verifyAdminTOTPSetup = async (req, res) => {
   });
 }
 
-    admin.isTotpEnabled = true;
-admin.totpEnabledAt = new Date();
-admin.totpSetupAttempts = 0;
-admin.totpEnrollmentChallengeId = null;
+    const activatedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: admin._id,
+    totpEnrollmentChallengeId: admin.totpEnrollmentChallengeId,
+    totpSecret: admin.totpSecret,
+    isTotpEnabled: false,
+    totpSetupAttempts: { $lt: 3 },
+  },
+  {
+    $set: {
+      isTotpEnabled: true,
+      totpEnabledAt: new Date(),
+      totpSetupAttempts: 0,
+      totpEnrollmentChallengeId: null,
+    },
+  },
+  { new: true }
+);
 
-await admin.save();
+if (!activatedAdmin) {
+  return res.status(409).json({
+    success: false,
+    message: "Authenticator enrollment expired. Please try again.",
+  });
+}
 
     return res.status(200).json({
       success: true,
@@ -1701,8 +1818,31 @@ const setupAdminTOTP = async (req, res) => {
       admin.email
     );
 
-    admin.totpSecret = encryptTOTPSecret(secret);
-    await admin.save();
+  const updatedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: admin._id,
+    isTotpEnabled: false,
+    totpSecret: null,
+    totpEnrollmentChallengeId: admin.totpEnrollmentChallengeId,
+  },
+  {
+    $set: {
+      totpSecret: encryptTOTPSecret(secret),
+      lastTotpLoginStep: -1,
+      lastTotpApprovalStep: -1,
+    },
+  },
+  { new: true }
+);
+
+if (!updatedAdmin) {
+  return res.status(409).json({
+    success: false,
+    message: "Authenticator setup already started. Please verify or login again.",
+  });
+}
+
+    res.set("Cache-Control", "no-store");
 
     return res.status(200).json({
       success: true,
@@ -1765,6 +1905,8 @@ const setupAdminBackupCodes = async (req, res) => {
 
     await admin.save();
 
+    res.set("Cache-Control", "no-store");
+
     return res.status(200).json({
       success: true,
       message: "Backup codes generated successfully. Save them securely; they will be shown only once.",
@@ -1796,9 +1938,10 @@ const verifyAdminTOTPLogin = async (req, res) => {
 }
 
     const decoded = jwt.verify(
-      challengeToken,
-      process.env.ADMIN_TOTP_CHALLENGE_SECRET
-    );
+  challengeToken,
+  process.env.ADMIN_TOTP_CHALLENGE_SECRET,
+  { algorithms: ["HS256"] }
+);
 
    if (
   decoded.role !== "admin" ||
@@ -1812,7 +1955,7 @@ const verifyAdminTOTPLogin = async (req, res) => {
     }
 
     const admin = await Admin.findById(decoded.id)
-      .select("+totpSecret +backupCodes");
+      .select("+totpSecret +backupCodes +lastTotpLoginStep");
 
     if (!admin || !admin.isVerified || admin.isBlocked || !admin.isTotpEnabled) {
       return res.status(401).json({
@@ -1837,13 +1980,20 @@ const challengeFilter = {
 
 if (typeof token === "string" && /^\d{6}$/.test(token)) {
   const secret = decryptTOTPSecret(admin.totpSecret);
-  const verified = verifyTOTP(secret, token);
+  const acceptedStep = verifyTOTPWithStep(secret, token);
 
-  if (verified) {
+  if (acceptedStep !== null) {
     consumedChallenge = await Admin.findOneAndUpdate(
-      challengeFilter,
+      {
+        ...challengeFilter,
+        $or: [
+          { lastTotpLoginStep: { $lt: acceptedStep } },
+          { lastTotpLoginStep: { $exists: false } },
+        ],
+      },
       {
         $set: {
+          lastTotpLoginStep: acceptedStep,
           totpChallengeId: null,
           totpChallengeAttempts: 0,
         },
@@ -1851,7 +2001,6 @@ if (typeof token === "string" && /^\d{6}$/.test(token)) {
       { new: true }
     );
   }
-
 } else if (typeof backupCode === "string" && backupCode.trim()) {
 
   const hashedBackupCode = crypto
@@ -1927,7 +2076,7 @@ const accessToken = jwt.sign(
 const refreshToken = jwt.sign(
   sessionPayload,
   process.env.JWT_REFRESH_SECRET,
-  { expiresIn: "5m", algorithm: "HS256" }
+  { expiresIn: "12h", algorithm: "HS256" }
 );
 
     const updatedAdmin = await Admin.findOneAndUpdate(
@@ -1955,6 +2104,8 @@ if (!updatedAdmin) {
     message: "Admin login verification failed. Please login again.",
   });
 }
+
+res.set("Cache-Control", "no-store");
 
     return res.status(200).json({
       success: true,
@@ -2171,6 +2322,8 @@ const enrollmentToken = jwt.sign(
  { expiresIn: "10m", algorithm: "HS256" }
 );
 
+res.set("Cache-Control", "no-store");
+
   return res.status(200).json({
     success: true,
     message: "Password verified. Authenticator setup is required.",
@@ -2215,7 +2368,7 @@ const challengeToken = jwt.sign(
  { expiresIn: "10m", algorithm: "HS256" }
 );
 
-
+res.set("Cache-Control", "no-store");
 return res.status(200).json({
   success: true,
   message: "Password verified. Authenticator OTP is required.",
@@ -2444,6 +2597,8 @@ const newRefreshToken = jwt.sign(
       });
     }
 
+    res.set("Cache-Control", "no-store");
+
     return res.status(200).json({
       success: true,
       message: "Token refreshed successfully.",
@@ -2541,9 +2696,9 @@ const updatedAdmin = await Admin.findOneAndUpdate(
 
 if (!updatedAdmin) {
   return res.status(200).json({
-    success: true,
-    message: "If the account is eligible, password reset instructions will be sent.",
-  });
+  success: true,
+  message: "Password reset OTP is being processed.",
+});
 }
 
     try {
@@ -2579,9 +2734,9 @@ if (!updatedAdmin) {
     }
 
     return res.status(200).json({
-      success: true,
-      message: "Password reset OTP is being processed.",
-    });
+  success: true,
+  message: "If the account is eligible, password reset instructions will be sent.",
+});
   } catch (error) {
     console.log("FORGOT ADMIN PASSWORD ERROR:", error);
 
@@ -2727,6 +2882,7 @@ if (hashOTP(normalizedOTP) !== admin.otp) {
     });
   }
 
+  
   return res.status(200).json({
   success: true,
   message: "If the account and OTP are valid, password reset can continue.",
@@ -2769,7 +2925,8 @@ if (!verifiedAdmin) {
     message: "OTP is no longer valid. Please request a new OTP.",
   });
 }
-
+   
+   res.set("Cache-Control", "no-store");
    return res.status(200).json({
   success: true,
   message: "OTP verified successfully. You can now reset your password.",
@@ -2912,10 +3069,10 @@ const normalizedEmail = email.trim().toLowerCase();
   admin.resetTokenExpiresAt &&
   admin.resetTokenExpiresAt > new Date()
 ) {
-  return res.status(400).json({
-    success: false,
-    message: "OTP has already been verified. Now you can reset your password.",
-  });
+  return res.status(200).json({
+  success: true,
+  message: "If the account is eligible, a password reset OTP will be sent.",
+});
 }
 
    const now = new Date();
@@ -2947,10 +3104,10 @@ const updatedAdmin = await Admin.findOneAndUpdate(
 );
 
 if (!updatedAdmin) {
-  return res.status(429).json({
-    success: false,
-    message: "Please wait before requesting another OTP.",
-  });
+  return res.status(200).json({
+  success: true,
+  message: "If the account is eligible, a password reset OTP will be sent.",
+});
 }
     
 
@@ -2987,9 +3144,9 @@ if (!updatedAdmin) {
     }
 
     return res.status(200).json({
-      success: true,
-      message: "Password reset OTP is being processed.",
-    });
+  success: true,
+  message: "If the account is eligible, a password reset OTP will be sent.",
+});
 
   } catch (error) {
     console.log("RESEND FORGOT ADMIN OTP ERROR:", error);
@@ -3099,12 +3256,12 @@ const verifyFirstAdminOTP = async (req, res) => {
   try {
     const { email, otp } = req.body;
 
-    if (
-      typeof email !== "string" ||
-      typeof otp !== "string" ||
-      !email.trim() ||
-      !otp.trim()
-    ) {
+   if (
+  typeof email !== "string" ||
+  typeof otp !== "string" ||
+  !validateEmail(email) ||
+  !/^\d{6}$/.test(otp.trim())
+) {
       return res.status(400).json({
         success: false,
         message: "Valid email and OTP are required.",
@@ -3267,7 +3424,7 @@ if (!verifiedPending) {
         purpose: "first-admin-totp-enrollment",
       },
       process.env.ADMIN_TOTP_CHALLENGE_SECRET,
-      { expiresIn: "10m" }
+      { expiresIn: "10m", algorithm: "HS256" }
     );
 
     res.set("Cache-Control", "no-store");
@@ -3303,10 +3460,11 @@ const setupFirstAdminTOTP = async (req, res) => {
 
     const enrollmentToken = authHeader.split(" ")[1];
 
-    const decoded = jwt.verify(
-      enrollmentToken,
-      process.env.ADMIN_TOTP_CHALLENGE_SECRET
-    );
+   const decoded = jwt.verify(
+  enrollmentToken,
+  process.env.ADMIN_TOTP_CHALLENGE_SECRET,
+  { algorithms: ["HS256"] }
+);
 
     if (
       decoded.role !== "admin" ||
@@ -3434,9 +3592,10 @@ const verifyFirstAdminTOTPSetup = async (req, res) => {
     }
 
     const decoded = jwt.verify(
-      authHeader.split(" ")[1],
-      process.env.ADMIN_TOTP_CHALLENGE_SECRET
-    );
+  authHeader.split(" ")[1],
+  process.env.ADMIN_TOTP_CHALLENGE_SECRET,
+  { algorithms: ["HS256"] }
+);
 
     if (
       decoded.role !== "admin" ||
@@ -3611,8 +3770,6 @@ if (!totpClaim) {
         },
         {
           new: true,
-          upsert: true,
-          setDefaultsOnInsert: true,
         }
       );
     } catch (error) {

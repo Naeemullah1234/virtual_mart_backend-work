@@ -49,8 +49,34 @@ const adminPasswordVerificationLimiter = createAdminLimiter({
   message: "Too many verification attempts. Please try again after 15 minutes.",
 });
 
+
+// ONLY FOR PRODUCTION
+const adminBackupCodeLimiter = createAdminLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 3,
+  prefix: "admin-backup-codes:",
+  message: "Too many backup code requests. Please try again after 15 minutes.",
+});
+
+const adminTotpSetupLimiter = createAdminLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  prefix: "admin-totp-setup:",
+  message: "Too many Authenticator setup attempts. Please try again after 15 minutes.",
+});
+
+const adminRefreshTokenLimiter = createAdminLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  prefix: "admin-refresh-token:",
+  message: "Too many token refresh requests. Please try again after 15 minutes.",
+});
+
 module.exports = {
   adminLoginLimiter,
   adminPasswordResetLimiter,
   adminPasswordVerificationLimiter,
+  adminBackupCodeLimiter,
+  adminTotpSetupLimiter,
+  adminRefreshTokenLimiter,
 };

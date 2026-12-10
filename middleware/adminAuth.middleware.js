@@ -40,7 +40,11 @@ const adminProtect = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Access Denied. Admin access required.",});}
 
 
-    const admin = await Admin.findById(decoded.id) .select("-password -refreshToken -otp -otpExpiresAt");
+    const admin = await Admin.findById(decoded.id)
+  .select(
+    "firstName lastName email phone avatar role isVerified isBlocked isTotpEnabled lastLogin tokenVersion sessionExpiresAt"
+  );
+  
 
 
     

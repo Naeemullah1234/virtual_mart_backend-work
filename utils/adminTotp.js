@@ -37,6 +37,18 @@ const verifyTOTP = (secret, token) => {
   return authenticator.check(token, secret);
 };
 
+const verifyTOTPWithStep = (secret, token) => {
+  const delta = authenticator.checkDelta(token, secret);
+
+  if (delta === null) {
+    return null;
+  }
+
+  const currentStep = Math.floor(Date.now() / 30000);
+
+  return currentStep + delta;
+};
+
 module.exports = {
   generateTOTPSetup,
   verifyTOTP,

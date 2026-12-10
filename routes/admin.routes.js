@@ -1,7 +1,8 @@
 const express = require("express");
 const router = express.Router();
 const { adminProtect } = require("../middleware/adminAuth.middleware");
-const {adminLoginLimiter,adminPasswordResetLimiter,adminPasswordVerificationLimiter,} = require("../middleware/adminRateLimiters");
+const {adminLoginLimiter,adminPasswordResetLimiter,adminPasswordVerificationLimiter,
+  adminBackupCodeLimiter, adminTotpSetupLimiter,adminRefreshTokenLimiter,} = require("../middleware/adminRateLimiters");
 const { adminTotpEnrollmentProtect } = require("../middleware/adminTotpEnrollment.middleware");
 
 
@@ -16,8 +17,8 @@ const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAd
 router.post("/", createAdmin);
 router.post("/verify-first-admin-otp", verifyFirstAdminOTP);
 router.post("/resend-first-admin-otp", resendFirstAdminOTP);
-router.post("/setup-first-admin-totp", setupFirstAdminTOTP);
-router.post("/verify-first-admin-totp", verifyFirstAdminTOTPSetup);
+router.post("/setup-first-admin-totp", adminTotpSetupLimiter, setupFirstAdminTOTP);
+router.post("/verify-first-admin-totp", adminTotpSetupLimiter, verifyFirstAdminTOTPSetup);
 
 // Second Admin onward - Protected registration
 router.post("/create-admin", adminProtect, createAdmin);
@@ -27,13 +28,13 @@ router.post("/resend-admin-otp", adminProtect, resendAdminOTP);
 router.post("/resend-admin-approval-otp",adminProtect,resendAdminApprovalOTP);
 
 // New Admin Authenticator enrollment
-router.post("/setup-created-admin-totp", setupCreatedAdminTOTP);
-router.post("/verify-created-admin-totp", verifyCreatedAdminTOTP);
+router.post("/setup-created-admin-totp", adminTotpSetupLimiter, setupCreatedAdminTOTP);
+router.post("/verify-created-admin-totp", adminTotpSetupLimiter, verifyCreatedAdminTOTP);
 
 // Login and token management
 router.post("/login", adminLoginLimiter, loginAdmin);
 router.post("/verify-totp-login", adminLoginLimiter, verifyAdminTOTPLogin);
-router.post("/refresh-token", refreshAdminToken);
+router.post("/refresh-token", adminRefreshTokenLimiter, refreshAdminToken);
 
 // Profile and account
 router.get("/profile", adminProtect, getAdminProfile);
@@ -43,9 +44,9 @@ router.put("/change-password",adminProtect,adminPasswordVerificationLimiter,chan
 
 
 // Admin Authenticator 2FA
-router.post("/setup-totp", adminTotpEnrollmentProtect, setupAdminTOTP);
-router.post("/verify-totp-setup", adminTotpEnrollmentProtect, verifyAdminTOTPSetup);
-router.post("/setup-backup-codes", adminProtect, setupAdminBackupCodes);
+router.post("/setup-totp", adminTotpEnrollmentProtect, adminTotpSetupLimiter, setupAdminTOTP);
+router.post("/verify-totp-setup", adminTotpEnrollmentProtect, adminTotpSetupLimiter, verifyAdminTOTPSetup);
+router.post("/setup-backup-codes",adminProtect,adminBackupCodeLimiter,setupAdminBackupCodes);
 
 // Forgot password
 router.post("/forgot-password", adminPasswordResetLimiter, forgotAdminPassword);

@@ -14,10 +14,15 @@ const adminTotpEnrollmentProtect = async (req, res, next) => {
 
     const token = authHeader.split(" ")[1];
 
-    const decoded = jwt.verify(
-      token,
-      process.env.ADMIN_TOTP_CHALLENGE_SECRET
-    );
+    if (!process.env.ADMIN_TOTP_CHALLENGE_SECRET) {
+  throw new Error("ADMIN_TOTP_CHALLENGE_SECRET is not configured.");
+}
+
+   const decoded = jwt.verify(
+  token,
+  process.env.ADMIN_TOTP_CHALLENGE_SECRET,
+  { algorithms: ["HS256"] }
+);
 
     if (
       decoded.role !== "admin" ||
