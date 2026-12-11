@@ -15,8 +15,8 @@ const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAd
 
 // First Admin - Public registration
 router.post("/", createAdmin);
-router.post("/verify-first-admin-otp", verifyFirstAdminOTP);
-router.post("/resend-first-admin-otp", resendFirstAdminOTP);
+router.post("/verify-first-admin-otp", adminPasswordVerificationLimiter, verifyFirstAdminOTP);
+router.post("/resend-first-admin-otp", adminPasswordResetLimiter, resendFirstAdminOTP);
 router.post("/setup-first-admin-totp", adminTotpSetupLimiter, setupFirstAdminTOTP);
 router.post("/verify-first-admin-totp", adminTotpSetupLimiter, verifyFirstAdminTOTPSetup);
 

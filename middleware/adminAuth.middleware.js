@@ -53,8 +53,12 @@ const adminProtect = async (req, res, next) => {
       return res.status(401).json({ success: false, message: "Admin not found.",});}
 
 
-    if (!admin.isVerified) {
-      return res.status(403).json({ success: false, message: "Admin email is not verified.", });}
+   if (!admin.isVerified || !admin.isTotpEnabled) {
+  return res.status(403).json({
+    success: false,
+    message: "Admin email verification and Authenticator 2FA are required.",
+  });
+}
 
 
     if (admin.isBlocked) {

@@ -57,13 +57,19 @@ app.use((err, req, res, next) => {
     return next(err);
   }
 
-  const message =
-    typeof err.message === "string"
-      ? err.message
-      : "Something went wrong.";
+ const statusCode =
+  err.name === "MulterError"
+    ? 400
+    : Number.isInteger(err.statusCode) &&
+      err.statusCode >= 400 &&
+      err.statusCode <= 599
+    ? err.statusCode
+    : 500;
 
-  const statusCode =
-    err.name === "MulterError" ? 400 : err.statusCode || 500;
+const message =
+  statusCode < 500 && typeof err.message === "string"
+    ? err.message
+    : "Internal server error.";
 
   return res.status(statusCode).json({
     success: false,
