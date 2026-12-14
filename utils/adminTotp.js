@@ -52,5 +52,6 @@ const verifyTOTPWithStep = (secret, token) => {
 module.exports = {
   generateTOTPSetup,
   verifyTOTP,
-  regenerateTOTPQRCode
+  verifyTOTPWithStep,
+  regenerateTOTPQRCode,
 };

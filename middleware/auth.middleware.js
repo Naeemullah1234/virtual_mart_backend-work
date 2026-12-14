@@ -20,8 +20,18 @@ const protect = async (req, res, next) => {
         message: "Access Denied. No Token Provided.",
       });
     }
+     
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!process.env.JWT_SECRET) {
+  throw new Error("JWT_SECRET is not configured.");
+}
+
+const decoded = jwt.verify(
+  token,
+  process.env.JWT_SECRET,
+  { algorithms: ["HS256"] }
+);
+   
 
     if (!decoded.id) {
       return res.status(401).json({
@@ -138,6 +148,29 @@ if (decoded.role !== "admin" && account.isDeleted) {
         code: "SESSION_EXPIRED",
       });
     }
+
+
+
+    if (decoded.role === "admin") {
+  if (!account.isTotpEnabled) {
+    return res.status(403).json({
+      success: false,
+      message: "Admin Authenticator 2FA is required.",
+    });
+  }
+
+  if (
+    !account.sessionExpiresAt ||
+    account.sessionExpiresAt.getTime() <= Date.now() ||
+    decoded.sessionExpiresAt !== account.sessionExpiresAt.getTime()
+  ) {
+    return res.status(401).json({
+      success: false,
+      message: "Admin session expired. Please login again.",
+      code: "SESSION_EXPIRED",
+    });
+  }
+}
 
 
 

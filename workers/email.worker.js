@@ -180,7 +180,7 @@ if (jobType === "sendOTP") {
     isBlocked: false,
     otpPurpose: "forgotPassword",
     otpExpiresAt: { $gt: new Date() },
-  });
+  }).select("+otp");
 }
 
 if (!otpRecord) {

@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const { adminProtect } = require("../middleware/adminAuth.middleware");
 const {adminLoginLimiter,adminPasswordResetLimiter,adminPasswordVerificationLimiter,
-  adminBackupCodeLimiter, adminTotpSetupLimiter,adminRefreshTokenLimiter,} = require("../middleware/adminRateLimiters");
+  adminBackupCodeLimiter, adminTotpSetupLimiter,adminRefreshTokenLimiter,adminRegistrationLimiter,} = require("../middleware/adminRateLimiters");
 const { adminTotpEnrollmentProtect } = require("../middleware/adminTotpEnrollment.middleware");
 
 
@@ -14,14 +14,14 @@ const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAd
 
 
 // First Admin - Public registration
-router.post("/", createAdmin);
+router.post("/", adminRegistrationLimiter, createAdmin);
 router.post("/verify-first-admin-otp", adminPasswordVerificationLimiter, verifyFirstAdminOTP);
 router.post("/resend-first-admin-otp", adminPasswordResetLimiter, resendFirstAdminOTP);
 router.post("/setup-first-admin-totp", adminTotpSetupLimiter, setupFirstAdminTOTP);
 router.post("/verify-first-admin-totp", adminTotpSetupLimiter, verifyFirstAdminTOTPSetup);
 
 // Second Admin onward - Protected registration
-router.post("/create-admin", adminProtect, createAdmin);
+router.post("/create-admin", adminProtect, adminRegistrationLimiter, createAdmin);
 router.post("/verify-admin-otp", adminProtect, verifyAdminOTP);
 router.post("/verify-admin-approval-otp", adminProtect, verifyAdminApprovalOTP);
 router.post("/resend-admin-otp", adminProtect, resendAdminOTP);

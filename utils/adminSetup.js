@@ -8,9 +8,9 @@ const verifyAdminSetupKey = (providedKey) => {
 
   if (
     typeof setupKey !== "string" ||
-    typeof providedKey !== "string" ||
-    !setupKey ||
-    !providedKey
+typeof providedKey !== "string" ||
+Buffer.byteLength(setupKey, "utf8") < 32 ||
+!providedKey
   ) {
     return false;
   }

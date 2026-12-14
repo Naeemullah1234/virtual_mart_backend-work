@@ -50,7 +50,7 @@ const debugNotifications = await OrderNotification.find({
   sent: false,
 }).select("sent attempts nextRetryAt lockedUntil");
 
-console.log("Pending notification records:", debugNotifications);
+
 
       // Atomically claim one eligible notification.
       const notification = await OrderNotification.findOneAndUpdate(

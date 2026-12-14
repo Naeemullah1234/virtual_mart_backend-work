@@ -18,8 +18,8 @@ const adminSchema = new mongoose.Schema(
 
     isVerified: {type: Boolean, default: false,},
 
-    otp: {type: String, default: null,},
-
+    otp: {type: String, default: null, select: false,},
+    
     otpAttempts: {type: Number,default: 0,},
 
     otpExpiresAt: { type: Date, default: null,},

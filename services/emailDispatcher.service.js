@@ -150,8 +150,10 @@ const dispatchEmailJobs = async () => {
             jobId: job.jobId,
           },
           {
-            jobId: `email-${job.jobId}`,
-          }
+  jobId: `email-${job.jobId}`,
+  removeOnComplete: true,
+  removeOnFail: true,
+}
         );
 
       } catch (error) {

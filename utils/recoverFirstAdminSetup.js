@@ -3,6 +3,8 @@ const Admin = require("../models/admin.model");
 const Customer = require("../models/customer.model");
 const AdminSetup = require("../models/adminSetup.model");
 const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
+const User = require("../models/user.model");
+const PendingCustomerRegistration = require("../models/pendingCustomerRegistration.model");
 
 const recoverFirstAdminSetup = async () => {
   let setup = await AdminSetup.findOne({
@@ -93,19 +95,39 @@ const recoverFirstAdminSetup = async () => {
     return;
   }
 
-  // Check Customer duplication
-  const existingCustomer = await Customer.findOne({
-    $or: [
-      { email: pendingAdmin.email },
-      { phone: pendingAdmin.phone },
-    ],
-  });
 
-  if (existingCustomer) {
-    throw new Error(
-      "First Admin recovery blocked: email or phone already belongs to a Customer."
-    );
-  }
+  // Check Customer, User and Pending Customer duplication
+const [existingCustomer, existingUser, existingPendingCustomer] =
+  await Promise.all([
+    Customer.findOne({
+      $or: [
+        { email: pendingAdmin.email },
+        { phone: pendingAdmin.phone },
+      ],
+    }),
+
+    User.findOne({
+      role: "customer",
+      $or: [
+        { email: pendingAdmin.email },
+        { phone: pendingAdmin.phone },
+      ],
+    }),
+
+    PendingCustomerRegistration.findOne({
+      expiresAt: { $gt: new Date() },
+      $or: [
+        { email: pendingAdmin.email },
+        { phone: pendingAdmin.phone },
+      ],
+    }),
+  ]);
+
+if (existingCustomer || existingUser || existingPendingCustomer) {
+  throw new Error(
+    "First Admin recovery blocked: email or phone already belongs to a Customer."
+  );
+}
 
   // Check whether Admin was already created
   let admin = await Admin.findOne({

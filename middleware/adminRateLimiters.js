@@ -72,6 +72,13 @@ const adminRefreshTokenLimiter = createAdminLimiter({
   message: "Too many token refresh requests. Please try again after 15 minutes.",
 });
 
+const adminRegistrationLimiter = createAdminLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  prefix: "admin-registration:",
+  message: "Too many registration attempts. Please try again after 15 minutes.",
+});
+
 module.exports = {
   adminLoginLimiter,
   adminPasswordResetLimiter,
@@ -79,4 +86,5 @@ module.exports = {
   adminBackupCodeLimiter,
   adminTotpSetupLimiter,
   adminRefreshTokenLimiter,
+  adminRegistrationLimiter,
 };

@@ -1,6 +1,8 @@
 const Admin = require("../models/admin.model");
 const Customer = require("../models/customer.model");
 const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
+const User = require("../models/user.model");
+const PendingCustomerRegistration = require("../models/pendingCustomerRegistration.model");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -141,14 +143,32 @@ const {firstName,lastName,email,phone,password,avatar,} = req.body;
     const normalizedPhone = phone.trim();
 
 
-        const existingCustomer = await Customer.findOne({
-  $or: [
-    { email: normalizedEmail },
-    { phone: normalizedPhone },
-  ],
-});
+      const [existingCustomer, existingUser, existingPendingCustomer] =
+  await Promise.all([
+    Customer.findOne({
+      $or: [
+        { email: normalizedEmail },
+        { phone: normalizedPhone },
+      ],
+    }),
 
-if (existingCustomer) {
+    User.findOne({
+      role: "customer",
+      $or: [
+        { email: normalizedEmail },
+        { phone: normalizedPhone },
+      ],
+    }),
+
+    PendingCustomerRegistration.findOne({
+      $or: [
+        { email: normalizedEmail },
+        { phone: normalizedPhone },
+      ],
+    }),
+  ]);
+
+if (existingCustomer || existingUser || existingPendingCustomer) {
   return res.status(400).json({
     success: false,
     message: "Customer email or phone number cannot be used for an Admin account.",
@@ -2744,9 +2764,9 @@ const newRefreshToken = jwt.sign(
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    const admin = await Admin.findOne({
-      email: normalizedEmail,
-    });
+   const admin = await Admin.findOne({
+  email: normalizedEmail,
+}).select("+resetTokenExpiresAt");
 
     if (!admin) {
   return res.status(200).json({
@@ -2756,6 +2776,17 @@ const newRefreshToken = jwt.sign(
 }
 
     if (!admin.isVerified || admin.isBlocked) {
+  return res.status(200).json({
+    success: true,
+    message: "If the account is eligible, password reset instructions will be sent.",
+  });
+}
+
+if (
+  admin.otpPurpose === "forgotPasswordVerified" &&
+  admin.resetTokenExpiresAt &&
+  admin.resetTokenExpiresAt > new Date()
+) {
   return res.status(200).json({
     success: true,
     message: "If the account is eligible, password reset instructions will be sent.",
@@ -2782,6 +2813,17 @@ const updatedAdmin = await Admin.findOneAndUpdate(
     _id: admin._id,
     isVerified: true,
     isBlocked: false,
+   $or: [
+  { otpPurpose: { $in: [null, "forgotPassword"] } },
+  {
+    otpPurpose: "forgotPasswordVerified",
+    resetTokenExpiresAt: { $lte: now },
+  },
+  {
+    otpPurpose: "forgotPasswordVerified",
+    resetTokenExpiresAt: null,
+  },
+],
     $or: [
       { otpResendAvailableAt: null },
       { otpResendAvailableAt: { $lte: now } },
@@ -2876,7 +2918,9 @@ const verifyForgotPasswordOTP = async (req, res) => {
 
   
 
-    const admin = await Admin.findOne({ email: normalizedEmail,});
+  const admin = await Admin.findOne({
+  email: normalizedEmail,
+}).select("+otp");
 
     if (!admin) {
   return res.status(200).json({
@@ -2895,7 +2939,11 @@ const verifyForgotPasswordOTP = async (req, res) => {
 }
 
     if (admin.otpPurpose !== "forgotPassword") {
-      return res.status(400).json({ success: false,  message: "Invalid OTP request.", });}
+  return res.status(200).json({
+    success: true,
+    message: "If the account and OTP are valid, password reset can continue.",
+  });
+}
 
 
     if (!admin.otp || !admin.otpExpiresAt) {
@@ -3161,9 +3209,9 @@ if (typeof email !== "string" || !validateEmail(email)) {
 
 const normalizedEmail = email.trim().toLowerCase();
 
-    const admin = await Admin.findOne({
+const admin = await Admin.findOne({
   email: normalizedEmail,
-})
+}).select("+resetTokenExpiresAt");
 
     if (!admin || !admin.isVerified || admin.isBlocked) {
   return res.status(200).json({
@@ -3191,7 +3239,27 @@ const updatedAdmin = await Admin.findOneAndUpdate(
     _id: admin._id,
     isVerified: true,
     isBlocked: false,
-    otpPurpose: { $in: [null, "forgotPassword"] },
+     $and: [
+  {
+    $or: [
+      { otpPurpose: { $in: [null, "forgotPassword"] } },
+      {
+        otpPurpose: "forgotPasswordVerified",
+        resetTokenExpiresAt: { $lte: now },
+      },
+      {
+        otpPurpose: "forgotPasswordVerified",
+        resetTokenExpiresAt: null,
+      },
+    ],
+  },
+  {
+    $or: [
+      { otpResendAvailableAt: null },
+      { otpResendAvailableAt: { $lte: now } },
+    ],
+  },
+],
     $or: [
       { otpResendAvailableAt: null },
       { otpResendAvailableAt: { $lte: now } },
@@ -3356,8 +3424,6 @@ if (!updatedAdmin) {
   } catch (error) {
 
     return res.status(500).json({ success: false, message: "Server Error.",});}};
-
-
 
 
 const verifyFirstAdminOTP = async (req, res) => {
@@ -4048,7 +4114,6 @@ if (!totpClaim) {
 };
 
 
-
 const resetAdminSetupForDevelopment = async (req, res) => {
   try {
     // DEVELOPMENT ONLY - REMOVE BEFORE PRODUCTION
@@ -4079,11 +4144,14 @@ const resetAdminSetupForDevelopment = async (req, res) => {
     await AdminSetup.findOneAndUpdate(
       { setupName: "first-admin" },
       {
-        $set: {
-          isCompleted: false,
-          completedAt: null,
-          adminId: null,
-        },
+      $set: {
+  isCompleted: false,
+  setupKeyDisabled: false,
+  completedAt: null,
+  adminId: null,
+  pendingRegistrationId: null,
+  setupStartedAt: null,
+},
       },
       {
         upsert: true,
@@ -4107,8 +4175,6 @@ const resetAdminSetupForDevelopment = async (req, res) => {
     });
   }
 };
-
-
 
 
 module.exports = { createAdmin,verifyAdminOTP,resendFirstAdminOTP,resendAdminOTP,verifyFirstAdminOTP,verifyAdminTOTPLogin,setupFirstAdminTOTP,setupCreatedAdminTOTP,
