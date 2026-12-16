@@ -87,6 +87,11 @@ approvalOtpAttempts: {
   default: 0,
 },
 
+approvalTotpAttempts: {
+  type: Number,
+  default: 0,
+},
+
 approvalOtpResendAvailableAt: {
   type: Date,
   default: null,
@@ -118,6 +123,10 @@ totpEnrollmentChallengeId: {
   select: false,
 },
 totpAttempts: {
+  type: Number,
+  default: 0,
+},
+lastTotpStep: {
   type: Number,
   default: 0,
 },

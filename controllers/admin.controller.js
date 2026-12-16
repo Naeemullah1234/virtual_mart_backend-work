@@ -14,6 +14,7 @@ const AdminSetup = require("../models/adminSetup.model");
 const { verifyAdminSetupKey } = require("../utils/adminSetup");
 const {generateTOTPSetup,regenerateTOTPQRCode,verifyTOTP, verifyTOTPWithStep,} = require("../utils/adminTotp");
 const { encryptTOTPSecret, decryptTOTPSecret } = require("../utils/totpEncryption");
+const mongoose = require("mongoose");
 
 
 const createAdmin = async (req, res) => {
@@ -304,6 +305,7 @@ const pendingRegistration = await PendingAdminRegistration.create({
   approvalOtpHash: approvalOtp ? hashOTP(approvalOtp) : null,
 approvalOtpExpiresAt,
 approvalOtpAttempts: 0,
+approvalTotpAttempts: 0,
 approvalOtpResendAvailableAt: approvalOtp
   ? new Date(Date.now() + 60 * 1000)
   : null,
@@ -390,32 +392,38 @@ if (adminCount === 0) {
 
 
 
-try {
-  await createEmailJob({
-    jobId: crypto.randomUUID(),
-    type: "sendAdminOTP",
-    recipient: normalizedEmail,
-    payload: {
-      email: normalizedEmail,
-      otp,
-    },
-    jobExpiresAt: otpExpiresAt,
-    maxAttempts: 5,
-  });
+const session = await mongoose.startSession();
 
-  if (approvalOtp && firstAdmin) {
+try {
+  await session.withTransaction(async () => {
     await createEmailJob({
       jobId: crypto.randomUUID(),
-      type: "sendAdminApprovalOTP",
-      recipient: firstAdmin.email,
+      type: "sendAdminOTP",
+      recipient: normalizedEmail,
       payload: {
         email: normalizedEmail,
-        otp: approvalOtp,
+        otp,
       },
-      jobExpiresAt: approvalOtpExpiresAt,
+      jobExpiresAt: otpExpiresAt,
       maxAttempts: 5,
+      session,
     });
-  }
+
+    if (approvalOtp && firstAdmin) {
+      await createEmailJob({
+        jobId: crypto.randomUUID(),
+        type: "sendAdminApprovalOTP",
+        recipient: firstAdmin.email,
+        payload: {
+          email: normalizedEmail,
+          otp: approvalOtp,
+        },
+        jobExpiresAt: approvalOtpExpiresAt,
+        maxAttempts: 5,
+        session,
+      });
+    }
+  });
 } catch (emailError) {
   await PendingAdminRegistration.deleteOne({
     _id: pendingRegistration._id,
@@ -437,6 +445,8 @@ try {
   }
 
   throw emailError;
+} finally {
+  await session.endSession();
 }
 
 
@@ -558,9 +568,11 @@ const verifyAdminOTP = async (req, res) => {
 
     if ((pendingAdmin.otpAttempts || 0) >= 3) {
       await PendingAdminRegistration.deleteOne({
-        _id: pendingAdmin._id,
-      });
-
+  _id: pendingAdmin._id,
+  emailOtpVerifiedAt: null,
+  otpHash: pendingAdmin.otpHash,
+  otpAttempts: { $gte: 3 },
+});
       return res.status(429).json({
         success: false,
         message: "Maximum OTP attempts reached. Please signup again.",
@@ -632,53 +644,38 @@ if (hashOTP(otp.trim()) !== pendingAdmin.otpHash) {
     }
 
     // Atomically mark email OTP as verified
-    const verifiedPending = await PendingAdminRegistration.findOneAndUpdate(
-     {
-  _id: pendingAdmin._id,
-  emailOtpVerifiedAt: null,
-  otpHash: hashOTP(otp.trim()),
-  otpExpiresAt: { $gt: new Date() },
-  expiresAt: { $gt: new Date() },
-  otpAttempts: { $lt: 3 },
-},
-      {
-        $set: {
-          emailOtpVerifiedAt: new Date(),
-          otpHash: null,
-          otpExpiresAt: null,
-        },
-      },
-      { new: true }
-    );
 
-    if (!verifiedPending) {
-      return res.status(409).json({
-        success: false,
-        message: "Email OTP has already been used or expired.",
-      });
-    }
+    const enrollmentChallengeId = crypto.randomUUID();
 
-    // Temporary token for new Admin's TOTP enrollment
-   const enrollmentChallengeId = crypto.randomUUID();
-
-const challengeSaved = await PendingAdminRegistration.updateOne(
+const verifiedPending = await PendingAdminRegistration.findOneAndUpdate(
   {
-    _id: verifiedPending._id,
+    _id: pendingAdmin._id,
     registrationType: "adminCreated",
     createdBy: req.admin._id,
+    approvalVerifiedAt: { $ne: null },
+    approvalTotpVerifiedAt: { $ne: null },
+    emailOtpVerifiedAt: null,
+    otpHash: hashOTP(otp.trim()),
+    otpExpiresAt: { $gt: new Date() },
+    expiresAt: { $gt: new Date() },
+    otpAttempts: { $lt: 3 },
     totpVerifiedAt: null,
   },
   {
     $set: {
+      emailOtpVerifiedAt: new Date(),
+      otpHash: null,
+      otpExpiresAt: null,
       totpEnrollmentChallengeId: enrollmentChallengeId,
     },
-  }
+  },
+  { new: true }
 );
 
-if (challengeSaved.modifiedCount !== 1) {
+if (!verifiedPending) {
   return res.status(409).json({
     success: false,
-    message: "TOTP enrollment session could not be created.",
+    message: "Email OTP already used, expired, or enrollment unavailable.",
   });
 }
 
@@ -1012,7 +1009,9 @@ typeof decoded.challengeId !== "string"
     pendingAdmin.totpSecretEncrypted
   );
 
-  if (!verifyTOTP(secret, token)) {
+  const verifiedStep = verifyTOTPWithStep(secret, token);
+
+if (verifiedStep === null) {
 
     const failedAttempt = await PendingAdminRegistration.findOneAndUpdate(
       {
@@ -1061,6 +1060,7 @@ typeof decoded.challengeId !== "string"
     _id: pendingAdmin._id,
     totpVerifiedAt: null,
     totpAttempts: { $lt: 3 },
+    lastTotpStep: { $lt: verifiedStep },
     totpEnrollmentChallengeId: decoded.challengeId,
     expiresAt: { $gt: new Date() },
   },
@@ -1068,6 +1068,7 @@ typeof decoded.challengeId !== "string"
     $set: {
       totpVerifiedAt: new Date(),
       totpEnrollmentChallengeId: null,
+      lastTotpStep: verifiedStep,
     },
   },
   { new: true }
@@ -1101,6 +1102,7 @@ if (admin) {
     admin.password !== pendingAdmin.password ||
     admin.role !== "admin" ||
     !admin.isVerified ||
+    admin.isBlocked ||
     !admin.isTotpEnabled ||
     admin.totpSecret !== pendingAdmin.totpSecretEncrypted
   ) {
@@ -1123,6 +1125,7 @@ if (admin) {
       totpSecret: pendingAdmin.totpSecretEncrypted,
       isTotpEnabled: true,
       totpEnabledAt: now,
+      lastTotpLoginStep: pendingAdmin.lastTotpStep,
     });
   } catch (error) {
     if (error.code !== 11000) {
@@ -1133,16 +1136,18 @@ if (admin) {
       email: pendingAdmin.email,
     }).select("+totpSecret");
 
-    if (
-      !admin ||
-      admin.phone !== pendingAdmin.phone ||
-      admin.firstName !== pendingAdmin.firstName ||
-      admin.lastName !== pendingAdmin.lastName ||
-      admin.password !== pendingAdmin.password ||
-      !admin.isVerified ||
-      !admin.isTotpEnabled ||
-      admin.totpSecret !== pendingAdmin.totpSecretEncrypted
-    ) {
+   if (
+  !admin ||
+  admin.phone !== pendingAdmin.phone ||
+  admin.firstName !== pendingAdmin.firstName ||
+  admin.lastName !== pendingAdmin.lastName ||
+  admin.password !== pendingAdmin.password ||
+  admin.role !== "admin" ||
+  !admin.isVerified ||
+  admin.isBlocked ||
+  !admin.isTotpEnabled ||
+  admin.totpSecret !== pendingAdmin.totpSecretEncrypted
+) {
       throw error;
     }
   }
@@ -1242,6 +1247,7 @@ const resendAdminApprovalOTP = async (req, res) => {
   expiresAt: pendingAdmin.approvalOtpExpiresAt,
   attempts: pendingAdmin.approvalOtpAttempts,
   resendAvailableAt: pendingAdmin.approvalOtpResendAvailableAt,
+  totpAttempts: pendingAdmin.approvalTotpAttempts,
 };
 
     const updatedPending = await PendingAdminRegistration.findOneAndUpdate(
@@ -1260,6 +1266,7 @@ const resendAdminApprovalOTP = async (req, res) => {
           approvalOtpExpiresAt: otpExpiresAt,
           approvalOtpAttempts: 0,
           approvalOtpResendAvailableAt: resendAvailableAt,
+          approvalTotpAttempts: 0,
         },
       },
       { new: true }
@@ -1286,15 +1293,17 @@ const resendAdminApprovalOTP = async (req, res) => {
   });
 } catch (error) {
   await PendingAdminRegistration.updateOne(
-    {
-      _id: updatedPending._id,
-      approvalOtpHash: hashOTP(otp),
-    },
+   {
+  _id: updatedPending._id,
+  approvalOtpHash: hashOTP(otp),
+  approvalOtpExpiresAt: otpExpiresAt,
+},
     {
       $set: {
         approvalOtpHash: previousOTP.hash,
         approvalOtpExpiresAt: previousOTP.expiresAt,
         approvalOtpAttempts: previousOTP.attempts,
+        approvalTotpAttempts: previousOTP.totpAttempts,
         approvalOtpResendAvailableAt: previousOTP.resendAvailableAt,
       },
     }
@@ -1385,7 +1394,7 @@ const verifyAdminApprovalOTP = async (req, res) => {
       });
     }
 
-    const recordApprovalFailure = async () => {
+    const recordApprovalOtpFailure = async () => {
   return await PendingAdminRegistration.findOneAndUpdate(
     {
       _id: pendingAdmin._id,
@@ -1401,6 +1410,45 @@ const verifyAdminApprovalOTP = async (req, res) => {
     { new: true }
   );
 };
+
+const recordApprovalTotpFailure = async () => {
+  return await PendingAdminRegistration.findOneAndUpdate(
+    {
+      _id: pendingAdmin._id,
+      approvalVerifiedAt: null,
+      approvalTotpVerifiedAt: null,
+      approvalOtpHash: pendingAdmin.approvalOtpHash,
+      approvalOtpExpiresAt: { $gt: new Date() },
+      approvalTotpAttempts: { $lt: 3 },
+      expiresAt: { $gt: new Date() },
+    },
+    {
+      $inc: { approvalTotpAttempts: 1 },
+    },
+    { new: true }
+  );
+};
+
+   
+const invalidateApprovalOTP = async (attemptField) => {
+  await PendingAdminRegistration.updateOne(
+    {
+      _id: pendingAdmin._id,
+      approvalVerifiedAt: null,
+      approvalOtpHash: pendingAdmin.approvalOtpHash,
+      approvalOtpExpiresAt: { $gt: new Date() },
+      [attemptField]: { $gte: 3 },
+      expiresAt: { $gt: new Date() },
+    },
+    {
+      $set: {
+        approvalOtpHash: null,
+        approvalOtpExpiresAt: null,
+      },
+    }
+  );
+};
+
 
     if (pendingAdmin.approvalVerifiedAt) {
       return res.status(400).json({
@@ -1427,9 +1475,14 @@ const verifyAdminApprovalOTP = async (req, res) => {
     }
 
    if (hashOTP(otp.trim()) !== pendingAdmin.approvalOtpHash) {
-  const failed = await recordApprovalFailure();
+      const failed = await recordApprovalOtpFailure();
 
-  if (!failed || failed.approvalOtpAttempts >= 3) {
+
+ if (failed && failed.approvalOtpAttempts >= 3) {
+  await invalidateApprovalOTP("approvalOtpAttempts");
+}
+
+ if (!failed || failed.approvalOtpAttempts >= 3) {
     return res.status(429).json({
       success: false,
       message: "Maximum approval verification attempts reached.",
@@ -1444,15 +1497,28 @@ const verifyAdminApprovalOTP = async (req, res) => {
 }
 
 
+if ((pendingAdmin.approvalTotpAttempts || 0) >= 3) {
+  return res.status(429).json({
+    success: false,
+    message: "Maximum Authenticator verification attempts reached.",
+  });
+}
+
+
     // Verify First Admin's own Authenticator code
 
      const decryptedSecret = decryptTOTPSecret(firstAdmin.totpSecret);
 const acceptedStep = verifyTOTPWithStep(decryptedSecret, totpToken.trim());
 
 if (acceptedStep === null) {
-  const failed = await recordApprovalFailure();
+  const failed = await recordApprovalTotpFailure();
 
-  if (!failed || failed.approvalOtpAttempts >= 3) {
+
+ if (failed && failed.approvalTotpAttempts >= 3) {
+  await invalidateApprovalOTP("approvalTotpAttempts");
+}
+
+ if (!failed || failed.approvalTotpAttempts >= 3) {
     return res.status(429).json({
       success: false,
       message: "Maximum approval verification attempts reached.",
@@ -1462,7 +1528,7 @@ if (acceptedStep === null) {
   return res.status(400).json({
     success: false,
     message: "Invalid Authenticator code.",
-    remainingAttempts: 3 - failed.approvalOtpAttempts,
+    remainingAttempts: 3 - failed.approvalTotpAttempts,
   });
 }
 
@@ -1500,6 +1566,8 @@ const approvalClaim = await PendingAdminRegistration.findOneAndUpdate(
     approvalOtpHash: hashOTP(otp.trim()),
     approvalOtpExpiresAt: { $gt: verifiedAt },
     approvalOtpAttempts: { $lt: 3 },
+    approvalTotpAttempts: { $lt: 3 },
+    approvalTotpVerifiedAt: null,
     expiresAt: { $gt: verifiedAt },
   },
   {
@@ -1542,6 +1610,12 @@ if (!approvalClaim) {
   const otpHash = hashOTP(otp);
   const otpExpiresAt = new Date(now.getTime() + 2 * 60 * 1000);
   const resendAvailableAt = new Date(now.getTime() + 60 * 1000);
+  const previousOTP = {
+  hash: pendingAdmin.otpHash,
+  expiresAt: pendingAdmin.otpExpiresAt,
+  attempts: pendingAdmin.otpAttempts,
+  resendAvailableAt: pendingAdmin.otpResendAvailableAt,
+};
 
   const updatedPendingAdmin = await PendingAdminRegistration.findOneAndUpdate(
     {
@@ -1611,10 +1685,10 @@ if (!approvalClaim) {
     },
     {
       $set: {
-        otpHash: null,
-        otpExpiresAt: null,
-        otpAttempts: 0,
-        otpResendAvailableAt: null,
+        otpHash: previousOTP.hash,
+        otpExpiresAt: previousOTP.expiresAt,
+        otpAttempts: previousOTP.attempts,
+        otpResendAvailableAt: previousOTP.resendAvailableAt,
       },
     }
   );
@@ -1971,20 +2045,47 @@ const setupAdminBackupCodes = async (req, res) => {
 
     const secret = decryptTOTPSecret(admin.totpSecret);
 
-    if (!verifyTOTP(secret, token)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid Authenticator OTP.",
-      });
-    }
+    const verifiedStep = verifyTOTPWithStep(secret, token);
+
+if (verifiedStep === null) {
+  return res.status(400).json({
+    success: false,
+    message: "Invalid or already used Authenticator OTP.",
+  });
+}
 
     const backupCodes = generateAdminBackupCodes();
 
-    admin.backupCodes = backupCodes.map((code) =>
-      crypto.createHash("sha256").update(code).digest("hex")
-    );
+const hashedBackupCodes = backupCodes.map((code) =>
+  crypto.createHash("sha256").update(code).digest("hex")
+);
 
-    await admin.save();
+const updatedAdmin = await Admin.findOneAndUpdate(
+  {
+    _id: admin._id,
+    isVerified: true,
+    isBlocked: false,
+    isTotpEnabled: true,
+    $or: [
+      { lastTotpLoginStep: { $lt: verifiedStep } },
+      { lastTotpLoginStep: { $exists: false } },
+    ],
+  },
+  {
+    $set: {
+      backupCodes: hashedBackupCodes,
+      lastTotpLoginStep: verifiedStep,
+    },
+  },
+  { new: true }
+);
+
+if (!updatedAdmin) {
+  return res.status(409).json({
+    success: false,
+    message: "Authenticator code already used. Please try a new code.",
+  });
+}
 
     res.set("Cache-Control", "no-store");
 
@@ -2809,26 +2910,32 @@ if (
     const now = new Date();
 
 const updatedAdmin = await Admin.findOneAndUpdate(
-  {
-    _id: admin._id,
-    isVerified: true,
-    isBlocked: false,
-   $or: [
-  { otpPurpose: { $in: [null, "forgotPassword"] } },
-  {
-    otpPurpose: "forgotPasswordVerified",
-    resetTokenExpiresAt: { $lte: now },
-  },
-  {
-    otpPurpose: "forgotPasswordVerified",
-    resetTokenExpiresAt: null,
-  },
-],
-    $or: [
-      { otpResendAvailableAt: null },
-      { otpResendAvailableAt: { $lte: now } },
-    ],
-  },
+{
+  _id: admin._id,
+  isVerified: true,
+  isBlocked: false,
+  $and: [
+    {
+      $or: [
+        { otpPurpose: { $in: [null, "forgotPassword"] } },
+        {
+          otpPurpose: "forgotPasswordVerified",
+          resetTokenExpiresAt: { $lte: now },
+        },
+        {
+          otpPurpose: "forgotPasswordVerified",
+          resetTokenExpiresAt: null,
+        },
+      ],
+    },
+    {
+      $or: [
+        { otpResendAvailableAt: null },
+        { otpResendAvailableAt: { $lte: now } },
+      ],
+    },
+  ],
+},
   {
     $set: {
       otp: hashOTP(otp),
@@ -2911,12 +3018,10 @@ const verifyForgotPasswordOTP = async (req, res) => {
   });
 }
 
-
     const normalizedEmail = email.trim().toLowerCase();
 
     const normalizedOTP = String(otp).trim();
-
-  
+ 
 
   const admin = await Admin.findOne({
   email: normalizedEmail,
@@ -2956,6 +3061,8 @@ if (admin.otpExpiresAt <= now) {
   await Admin.findOneAndUpdate(
     {
       _id: admin._id,
+      isVerified: true,
+      isBlocked: false,
       otp: admin.otp,
       otpPurpose: "forgotPassword",
       otpExpiresAt: { $lte: now },
@@ -2989,11 +3096,14 @@ if ((admin.otpAttempts || 0) >= 3) {
 if (hashOTP(normalizedOTP) !== admin.otp) {
   const failedAttempt = await Admin.findOneAndUpdate(
     {
-      _id: admin._id,
+  _id: admin._id,
+  isVerified: true,
+  isBlocked: false,
       otp: admin.otp,
       otpPurpose: "forgotPassword",
       otpExpiresAt: { $gt: now },
       otpAttempts: { $lt: 3 },
+      
     },
     {
       $inc: { otpAttempts: 1 },
@@ -3012,6 +3122,8 @@ if (hashOTP(normalizedOTP) !== admin.otp) {
     await Admin.updateOne(
       {
         _id: admin._id,
+        isVerified: true,
+        isBlocked: false,
         otp: admin.otp,
         otpPurpose: "forgotPassword",
         otpAttempts: { $gte: 3 },
@@ -3048,11 +3160,14 @@ const resetTokenExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
 const verifiedAdmin = await Admin.findOneAndUpdate(
   {
-    _id: admin._id,
-    otp: admin.otp,
+  _id: admin._id,
+    isVerified: true,
+   isBlocked: false,
+  otp: hashOTP(normalizedOTP),
     otpPurpose: "forgotPassword",
     otpExpiresAt: { $gt: new Date() },
     otpAttempts: { $lt: 3 },
+    
   },
   {
     $set: {
@@ -3231,6 +3346,16 @@ const admin = await Admin.findOne({
 }
 
    const now = new Date();
+   const previousOTP = {
+  otp: admin.otp,
+  otpExpiresAt: admin.otpExpiresAt,
+  otpPurpose: admin.otpPurpose,
+  otpAttempts: admin.otpAttempts,
+  otpResendAvailableAt: admin.otpResendAvailableAt,
+  resetToken: admin.resetToken,
+  resetTokenExpiresAt: admin.resetTokenExpiresAt,
+};
+
 const otp = generateOTP();
 const otpExpiresAt = new Date(now.getTime() + 2 * 60 * 1000);
 
@@ -3260,10 +3385,6 @@ const updatedAdmin = await Admin.findOneAndUpdate(
     ],
   },
 ],
-    $or: [
-      { otpResendAvailableAt: null },
-      { otpResendAvailableAt: { $lte: now } },
-    ],
   },
   {
     $set: {
@@ -3305,16 +3426,11 @@ if (!updatedAdmin) {
     _id: updatedAdmin._id,
     otp: hashOTP(otp),
     otpPurpose: "forgotPassword",
+    otpExpiresAt,
   },
-  {
-    $set: {
-      otp: null,
-      otpExpiresAt: null,
-      otpPurpose: null,
-      otpAttempts: 0,
-      otpResendAvailableAt: null,
-    },
-  }
+ {
+  $set: previousOTP,
+}
 );
       throw emailError;
     }
@@ -3478,6 +3594,21 @@ if (!setupReservation) {
         _id: pendingAdmin._id,
       });
 
+      await AdminSetup.updateOne(
+  {
+    setupName: "first-admin",
+    isCompleted: false,
+    pendingRegistrationId: pendingAdmin._id,
+  },
+  {
+    $set: {
+      pendingRegistrationId: null,
+      setupStartedAt: null,
+    },
+  }
+);
+      
+
       return res.status(429).json({
         success: false,
         message: "Maximum OTP attempts reached. Please signup again.",
@@ -3514,6 +3645,20 @@ if (hashOTP(normalizedOTP) !== pendingAdmin.otpHash) {
       emailOtpVerifiedAt: null,
       otpAttempts: { $gte: 3 },
     });
+
+    await AdminSetup.updateOne(
+  {
+    setupName: "first-admin",
+    isCompleted: false,
+    pendingRegistrationId: pendingAdmin._id,
+  },
+  {
+    $set: {
+      pendingRegistrationId: null,
+      setupStartedAt: null,
+    },
+  }
+);
 
     return res.status(429).json({
       success: false,
