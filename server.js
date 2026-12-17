@@ -14,6 +14,7 @@ const {startOrderNotificationRetry,} = require("./services/orderNotification.ser
 const recoverFirstAdminSetup = require("./utils/recoverFirstAdminSetup");
 const helmet = require("helmet");
 const mongoose = require("mongoose");
+const { connectRedis } = require("./config/redis");
 
 const app = express();
 // Security Middleware
@@ -92,6 +93,9 @@ const startServer = async () => {
   try {
     // 1. Connect MongoDB first
     await connectDB();
+
+    // 2. Connect Redis before accepting requests
+   await connectRedis();
 
     await recoverFirstAdminSetup();
 

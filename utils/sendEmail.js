@@ -13,7 +13,12 @@ const transporter = nodemailer.createTransport({
 });
 
 
-const sendOTPEmail = async (email, otp, purpose = "verification") => {
+const sendOTPEmail = async (
+  email,
+  otp,
+  purpose = "verification",
+  expiryMinutes = 2
+) => {
   try {
     const isPasswordReset = purpose === "forgotPassword";
 
@@ -40,7 +45,7 @@ const sendOTPEmail = async (email, otp, purpose = "verification") => {
           <h1 style="letter-spacing: 5px;">${otp}</h1>
 
           <p>
-            This OTP will expire in <strong>2 minutes</strong>.
+          This OTP will expire in <strong>${expiryMinutes} minutes</strong>.
           </p>
 
           <p>Please do not share this OTP with anyone.</p>

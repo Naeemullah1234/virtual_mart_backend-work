@@ -21,11 +21,11 @@ router.post("/setup-first-admin-totp", adminTotpSetupLimiter, setupFirstAdminTOT
 router.post("/verify-first-admin-totp", adminTotpSetupLimiter, verifyFirstAdminTOTPSetup);
 
 // Second Admin onward - Protected registration
-router.post("/create-admin", adminProtect, adminRegistrationLimiter, createAdmin);
-router.post("/verify-admin-otp", adminProtect, verifyAdminOTP);
-router.post("/verify-admin-approval-otp", adminProtect, verifyAdminApprovalOTP);
-router.post("/resend-admin-otp", adminProtect, resendAdminOTP);
-router.post("/resend-admin-approval-otp",adminProtect,resendAdminApprovalOTP);
+router.post("/create-admin", adminProtect,adminRegistrationLimiter, createAdmin);
+router.post("/verify-admin-otp", adminProtect,adminPasswordVerificationLimiter,verifyAdminOTP);
+router.post("/verify-admin-approval-otp",adminProtect,adminPasswordVerificationLimiter,verifyAdminApprovalOTP);
+router.post("/resend-admin-otp", adminProtect,adminPasswordVerificationLimiter,resendAdminOTP);
+router.post("/resend-admin-approval-otp",adminProtect,adminPasswordVerificationLimiter,resendAdminApprovalOTP);
 
 // New Admin Authenticator enrollment
 router.post("/setup-created-admin-totp", adminTotpSetupLimiter, setupCreatedAdminTOTP);

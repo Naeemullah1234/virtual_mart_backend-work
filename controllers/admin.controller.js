@@ -1844,7 +1844,9 @@ const verifyAdminTOTPSetup = async (req, res) => {
 
     const secret = decryptTOTPSecret(admin.totpSecret);
 
-    if (!verifyTOTP(secret, token)) {
+const verifiedStep = verifyTOTPWithStep(secret, token);
+
+if (verifiedStep === null) {
   const failedAttempt = await Admin.findOneAndUpdate(
     {
       _id: admin._id,
@@ -1903,6 +1905,11 @@ const verifyAdminTOTPSetup = async (req, res) => {
     totpSecret: admin.totpSecret,
     isTotpEnabled: false,
     totpSetupAttempts: { $lt: 3 },
+    $or: [
+  { lastTotpLoginStep: { $lt: verifiedStep } },
+  { lastTotpLoginStep: { $exists: false } },
+  { lastTotpLoginStep: null },
+],
   },
   {
     $set: {
@@ -1910,6 +1917,7 @@ const verifyAdminTOTPSetup = async (req, res) => {
       totpEnabledAt: new Date(),
       totpSetupAttempts: 0,
       totpEnrollmentChallengeId: null,
+      lastTotpLoginStep: verifiedStep,
     },
   },
   { new: true }
@@ -1976,10 +1984,9 @@ const setupAdminTOTP = async (req, res) => {
   },
   {
     $set: {
-      totpSecret: encryptTOTPSecret(secret),
-      lastTotpLoginStep: -1,
-      lastTotpApprovalStep: -1,
-    },
+  totpSecret: encryptTOTPSecret(secret),
+  lastTotpLoginStep: -1,
+},
   },
   { new: true }
 );
@@ -2279,6 +2286,11 @@ const refreshToken = jwt.sign(
   { expiresIn: "12h", algorithm: "HS256" }
 );
 
+const refreshTokenHash = crypto
+  .createHash("sha256")
+  .update(refreshToken)
+  .digest("hex");
+
     const updatedAdmin = await Admin.findOneAndUpdate(
   {
     _id: admin._id,
@@ -2289,11 +2301,11 @@ const refreshToken = jwt.sign(
     isTotpEnabled: true,
   },
   {
-    $set: {
-      refreshToken,
-      sessionExpiresAt,
-      lastLogin: new Date(),
-    },
+   $set: {
+  refreshToken,
+  sessionExpiresAt,
+  lastLogin: new Date(),
+},
   },
   { new: true }
 );
@@ -2727,6 +2739,11 @@ const refreshAdminToken = async (req, res) => {
   { algorithms: ["HS256"] }
 );
 
+const refreshTokenHash = crypto
+  .createHash("sha256")
+  .update(refreshToken)
+  .digest("hex");
+
     if (
       !decoded.id ||
       decoded.role !== "admin" ||
@@ -2738,12 +2755,12 @@ const refreshAdminToken = async (req, res) => {
       });
     }
 
-    const admin = await Admin.findOne({
-      _id: decoded.id,
-      refreshToken,
-      isVerified: true,
-      isBlocked: false,
-    });
+   const admin = await Admin.findOne({
+  _id: decoded.id,
+  refreshToken: refreshTokenHash,
+  isVerified: true,
+  isBlocked: false,
+});
 
     if (
       !admin ||
@@ -2802,11 +2819,17 @@ const newRefreshToken = jwt.sign(
     expiresIn: remainingSeconds,algorithm: "HS256",
   }
 );
+
+const newRefreshTokenHash = crypto
+  .createHash("sha256")
+  .update(newRefreshToken)
+  .digest("hex");
+
     // Atomic refresh token rotation
     const updatedAdmin = await Admin.findOneAndUpdate(
       {
         _id: admin._id,
-        refreshToken,
+        refreshToken: refreshTokenHash,
         tokenVersion: admin.tokenVersion,
         isVerified: true,
         isBlocked: false,
@@ -2814,7 +2837,7 @@ const newRefreshToken = jwt.sign(
       },
       {
         $set: {
-          refreshToken: newRefreshToken,
+        refreshToken: newRefreshTokenHash,
         },
       },
       { new: true }
@@ -3723,6 +3746,8 @@ if (hashOTP(normalizedOTP) !== pendingAdmin.otpHash) {
    
 const verifiedAt = new Date();
 
+const enrollmentChallengeId = crypto.randomUUID();
+
 const verifiedPending = await PendingAdminRegistration.findOneAndUpdate(
   {
     _id: pendingAdmin._id,
@@ -3737,6 +3762,7 @@ const verifiedPending = await PendingAdminRegistration.findOneAndUpdate(
       emailOtpVerifiedAt: verifiedAt,
       otpHash: null,
       otpExpiresAt: null,
+      totpEnrollmentChallengeId: enrollmentChallengeId,
     },
   },
   { new: true }
@@ -3755,6 +3781,7 @@ if (!verifiedPending) {
        id: verifiedPending._id,
         role: "admin",
         purpose: "first-admin-totp-enrollment",
+          challengeId: enrollmentChallengeId,
       },
       process.env.ADMIN_TOTP_CHALLENGE_SECRET,
       { expiresIn: "10m", algorithm: "HS256" }
@@ -3816,10 +3843,11 @@ try {
 }
 
     if (
-      decoded.role !== "admin" ||
-      decoded.purpose !== "first-admin-totp-enrollment" ||
-      !decoded.id
-    ) {
+  decoded.role !== "admin" ||
+  decoded.purpose !== "first-admin-totp-enrollment" ||
+  !decoded.id ||
+  typeof decoded.challengeId !== "string"
+) {
       return res.status(401).json({
         success: false,
         message: "Invalid enrollment token.",
@@ -3830,6 +3858,7 @@ try {
       _id: decoded.id,
       registrationType: "firstAdmin",
       emailOtpVerifiedAt: { $ne: null },
+      totpEnrollmentChallengeId: decoded.challengeId,
       expiresAt: { $gt: new Date() },
     }).select("+totpSecretEncrypted");
 
@@ -3882,6 +3911,7 @@ const secretSaved = await PendingAdminRegistration.findOneAndUpdate(
     emailOtpVerifiedAt: { $ne: null },
     totpVerifiedAt: null,
     totpSecretEncrypted: null,
+    totpEnrollmentChallengeId: decoded.challengeId,
     expiresAt: { $gt: new Date() },
   },
   {
@@ -3947,10 +3977,11 @@ const verifyFirstAdminTOTPSetup = async (req, res) => {
 );
 
     if (
-      decoded.role !== "admin" ||
-      decoded.purpose !== "first-admin-totp-enrollment" ||
-      !decoded.id
-    ) {
+  decoded.role !== "admin" ||
+  decoded.purpose !== "first-admin-totp-enrollment" ||
+  !decoded.id ||
+  typeof decoded.challengeId !== "string"
+) {
       return res.status(401).json({
         success: false,
         message: "Invalid enrollment token.",
@@ -3961,6 +3992,7 @@ const verifyFirstAdminTOTPSetup = async (req, res) => {
       _id: decoded.id,
       registrationType: "firstAdmin",
       emailOtpVerifiedAt: { $ne: null },
+      totpEnrollmentChallengeId: decoded.challengeId,
       expiresAt: { $gt: new Date() },
     }).select("+totpSecretEncrypted +totpAttempts");
 
@@ -3996,13 +4028,16 @@ if (!setupReservation) {
     );
 
        
-if (!verifyTOTP(secret, token)) {
+const verifiedStep = verifyTOTPWithStep(secret, token);
+
+if (verifiedStep === null) {
   const failedAttempt = await PendingAdminRegistration.findOneAndUpdate(
     {
       _id: pendingAdmin._id,
       emailOtpVerifiedAt: { $ne: null },
       totpVerifiedAt: null,
       totpSecretEncrypted: pendingAdmin.totpSecretEncrypted,
+      totpEnrollmentChallengeId: decoded.challengeId,
       expiresAt: { $gt: new Date() },
       totpAttempts: { $lt: 3 },
     },
@@ -4084,12 +4119,19 @@ const totpClaim = await PendingAdminRegistration.findOneAndUpdate(
     totpSecretEncrypted: pendingAdmin.totpSecretEncrypted,
     expiresAt: { $gt: verifiedAt },
     totpAttempts: { $lt: 3 },
+    totpEnrollmentChallengeId: decoded.challengeId,
+  $or: [
+  { lastTotpStep: { $lt: verifiedStep } },
+  { lastTotpStep: { $exists: false } },
+  { lastTotpStep: null },
+],
   },
   {
-    $set: {
-      totpVerifiedAt: verifiedAt,
-      totpAttempts: 0,
-    },
+   $set: {
+  totpVerifiedAt: verifiedAt,
+  totpAttempts: 0,
+  lastTotpStep: verifiedStep,
+},
   },
   { new: true }
 );
@@ -4168,6 +4210,7 @@ if (!totpClaim) {
         totpSecret: pendingAdmin.totpSecretEncrypted,
         isTotpEnabled: true,
         totpEnabledAt: now,
+        lastTotpLoginStep: totpClaim.lastTotpStep,
       });
 
       await AdminSetup.updateOne(

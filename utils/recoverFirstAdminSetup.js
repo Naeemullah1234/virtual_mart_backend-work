@@ -139,6 +139,7 @@ if (existingCustomer || existingUser || existingPendingCustomer) {
     (
       admin.role !== "admin" ||
       admin.isVerified !== true ||
+      admin.isBlocked === true ||
       admin.isTotpEnabled !== true ||
       admin.email !== pendingAdmin.email ||
       admin.phone !== pendingAdmin.phone ||
@@ -212,6 +213,7 @@ if (existingCustomer || existingUser || existingPendingCustomer) {
         totpSecret: pendingAdmin.totpSecretEncrypted,
         isTotpEnabled: true,
         totpEnabledAt: pendingAdmin.totpVerifiedAt,
+        lastTotpLoginStep: pendingAdmin.lastTotpStep,
       });
     } catch (error) {
       if (error.code === 11000) {
@@ -232,6 +234,7 @@ if (existingCustomer || existingUser || existingPendingCustomer) {
   if (
     admin.role !== "admin" ||
     admin.isVerified !== true ||
+    admin.isBlocked === true ||
     admin.isTotpEnabled !== true ||
     admin.email !== pendingAdmin.email ||
     admin.phone !== pendingAdmin.phone ||

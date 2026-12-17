@@ -56,7 +56,7 @@ const resetAdminLoginAttempts = async () => {
 
   await connectRedis();
 
-  const keys = await redisClient.keys("rl:*");
+  const keys = await redisClient.keys("admin-*");
 
   if (keys.length > 0) {
     await redisClient.del(keys);

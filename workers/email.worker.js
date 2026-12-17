@@ -182,14 +182,13 @@ if (jobType === "sendOTP") {
     otpExpiresAt: { $gt: new Date() },
   }).select("+otp");
 }
-
 if (!otpRecord) {
-  throw new Error("Registration or OTP has expired or been replaced.");
-}
+  const error = new Error(
+    "Registration or OTP has expired or been replaced."
+  );
 
-
-if (!otpRecord) {
-  throw new Error("Registration or OTP has expired or been replaced.");
+  error.code = "OTP_EXPIRED_OR_REPLACED";
+  throw error;
 }
 
     if (
@@ -213,7 +212,10 @@ if (!otpRecord) {
    
 
 if (hashOTP(otp) !== savedOTPHash) {
-  throw new Error("OTP has been replaced by a newer OTP.");
+  const error = new Error("OTP has been replaced by a newer OTP.");
+
+  error.code = "OTP_EXPIRED_OR_REPLACED";
+  throw error;
 }
 
     // 5. Send email
@@ -222,7 +224,8 @@ await sendOTPEmail(
   otp,
   ["sendForgotPasswordOTP", "sendAdminForgotPasswordOTP"].includes(jobType)
     ? "forgotPassword"
-    : "verification"
+    : "verification",
+  ["sendOTP", "sendForgotPasswordOTP"].includes(jobType) ? 10 : 2
 );
 }
     // 6. Mark job completed only if we still own its lock
@@ -257,9 +260,7 @@ await sendOTPEmail(
     const now = new Date();
 
     const isExpired =
-      error.message.includes("expired") ||
-      error.message.includes("replaced");
-
+  error.code === "OTP_EXPIRED_OR_REPLACED";
     const isFinalAttempt =
       attempts >= emailJob.maxAttempts;
 
