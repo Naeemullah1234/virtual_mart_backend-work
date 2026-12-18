@@ -36,7 +36,7 @@ const adminSchema = new mongoose.Schema(
 
     loginLockedUntil: {type: Date,default: null,},
 
-    refreshToken: {type: String, default: "",},
+   refreshToken: {type: String,default: "",select: false,},
 
     tokenVersion: {type: Number,default: 0,},
 

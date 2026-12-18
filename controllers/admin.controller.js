@@ -1848,12 +1848,15 @@ const verifiedStep = verifyTOTPWithStep(secret, token);
 
 if (verifiedStep === null) {
   const failedAttempt = await Admin.findOneAndUpdate(
-    {
-      _id: admin._id,
-      isTotpEnabled: false,
-      totpSecret: admin.totpSecret,
-      totpSetupAttempts: { $lt: 3 },
-    },
+   {
+  _id: admin._id,
+  isVerified: true,
+  isBlocked: false,
+  isTotpEnabled: false,
+  totpEnrollmentChallengeId: admin.totpEnrollmentChallengeId,
+  totpSecret: admin.totpSecret,
+  totpSetupAttempts: { $lt: 3 },
+},
     [
       {
         $set: {
@@ -1872,10 +1875,13 @@ if (verifiedStep === null) {
   if (!failedAttempt || failedAttempt.totpSetupAttempts >= 3) {
 
    await Admin.updateOne(
-  {
-    _id: admin._id,
-    totpSetupAttempts: { $gte: 3 },
-  },
+{
+  _id: admin._id,
+  isTotpEnabled: false,
+  totpEnrollmentChallengeId: admin.totpEnrollmentChallengeId,
+  totpSecret: admin.totpSecret,
+  totpSetupAttempts: { $gte: 3 },
+},
   {
     $set: {
       totpSecret: null,
@@ -1900,11 +1906,13 @@ if (verifiedStep === null) {
 
     const activatedAdmin = await Admin.findOneAndUpdate(
   {
-    _id: admin._id,
-    totpEnrollmentChallengeId: admin.totpEnrollmentChallengeId,
-    totpSecret: admin.totpSecret,
-    isTotpEnabled: false,
-    totpSetupAttempts: { $lt: 3 },
+  _id: admin._id,
+  isVerified: true,
+  isBlocked: false,
+  totpEnrollmentChallengeId: admin.totpEnrollmentChallengeId,
+  totpSecret: admin.totpSecret,
+  isTotpEnabled: false,
+  totpSetupAttempts: { $lt: 3 },
     $or: [
   { lastTotpLoginStep: { $lt: verifiedStep } },
   { lastTotpLoginStep: { $exists: false } },
@@ -2068,16 +2076,18 @@ const hashedBackupCodes = backupCodes.map((code) =>
 );
 
 const updatedAdmin = await Admin.findOneAndUpdate(
-  {
-    _id: admin._id,
-    isVerified: true,
-    isBlocked: false,
-    isTotpEnabled: true,
-    $or: [
-      { lastTotpLoginStep: { $lt: verifiedStep } },
-      { lastTotpLoginStep: { $exists: false } },
-    ],
-  },
+ {
+  _id: admin._id,
+  isVerified: true,
+  isBlocked: false,
+  isTotpEnabled: true,
+  totpSecret: admin.totpSecret,
+  $or: [
+    { lastTotpLoginStep: { $lt: verifiedStep } },
+    { lastTotpLoginStep: { $exists: false } },
+    { lastTotpLoginStep: null },
+  ],
+},
   {
     $set: {
       backupCodes: hashedBackupCodes,
@@ -2114,6 +2124,8 @@ if (!updatedAdmin) {
 
 const verifyAdminTOTPLogin = async (req, res) => {
   try {
+
+    res.set("Cache-Control", "no-store");
     const { challengeToken, token, backupCode } = req.body;
 
    if (
@@ -2193,10 +2205,11 @@ if (typeof token === "string" && /^\d{6}$/.test(token)) {
     consumedChallenge = await Admin.findOneAndUpdate(
       {
         ...challengeFilter,
-        $or: [
-          { lastTotpLoginStep: { $lt: acceptedStep } },
-          { lastTotpLoginStep: { $exists: false } },
-        ],
+       $or: [
+  { lastTotpLoginStep: { $lt: acceptedStep } },
+  { lastTotpLoginStep: { $exists: false } },
+  { lastTotpLoginStep: null },
+],
       },
       {
         $set: {
@@ -2301,8 +2314,8 @@ const refreshTokenHash = crypto
     isTotpEnabled: true,
   },
   {
-   $set: {
-  refreshToken,
+$set: {
+  refreshToken: refreshTokenHash,
   sessionExpiresAt,
   lastLogin: new Date(),
 },
@@ -2316,8 +2329,6 @@ if (!updatedAdmin) {
     message: "Admin login verification failed. Please login again.",
   });
 }
-
-res.set("Cache-Control", "no-store");
 
     return res.status(200).json({
       success: true,
@@ -2370,7 +2381,7 @@ if (
 
     const admin = await Admin.findOne({
   email: normalizedEmail,
-}).select("+totpSecret");
+}).select("+password +totpSecret")
 
     if (!admin) {
       return res.status(401).json({ success: false, message: "Invalid email or password.", });}
@@ -2421,14 +2432,16 @@ if (
   };
 
   const updatedAdmin = await Admin.findOneAndUpdate(
-    {
-      _id: admin._id,
-      isBlocked: false,
-      $or: [
-        { loginLockedUntil: null },
-        { loginLockedUntil: { $lte: now } },
-      ],
-    },
+   {
+  _id: admin._id,
+  password: admin.password,
+  isVerified: true,
+  isBlocked: false,
+  $or: [
+    { loginLockedUntil: null },
+    { loginLockedUntil: { $lte: now } },
+  ],
+},
     [
       {
         $set: {
@@ -2460,15 +2473,16 @@ if (
 ) {
   try {
     await createEmailJob({
-      jobId: crypto.randomUUID(),
-      type: "adminLoginLockoutAlert",
-      recipient: updatedAdmin.email,
-      payload: {
-        email: updatedAdmin.email,
-        lockUntil: updatedAdmin.loginLockedUntil,
-      },
-      maxAttempts: 5,
-    });
+  jobId: `admin-lockout-${updatedAdmin._id}-${updatedAdmin.loginLockedUntil.getTime()}`,
+  type: "adminLoginLockoutAlert",
+  recipient: updatedAdmin.email,
+  payload: {
+    email: updatedAdmin.email,
+    lockUntil: updatedAdmin.loginLockedUntil,
+  },
+  jobExpiresAt: updatedAdmin.loginLockedUntil,
+  maxAttempts: 5,
+});
   } catch (emailError) {
     console.error(
       "ADMIN LOCKOUT ALERT JOB ERROR:",
@@ -2486,6 +2500,7 @@ if (
 const loginReset = await Admin.updateOne(
   {
     _id: admin._id,
+    password: admin.password,
     isVerified: true,
     isBlocked: false,
     $or: [
@@ -2523,6 +2538,7 @@ const challengeSaved = await Admin.updateOne(
     isVerified: true,
     isBlocked: false,
     isTotpEnabled: false,
+    password: admin.password,
   },
   {
     $set: {
@@ -2569,7 +2585,7 @@ const challengeId = crypto.randomUUID();
 
 // Save unique challenge ID in database
 const challengeSaved = await Admin.updateOne(
-  { _id: admin._id, isVerified: true, isBlocked: false, isTotpEnabled: true },
+  { _id: admin._id, isVerified: true, isBlocked: false, isTotpEnabled: true ,password: admin.password,},
   {
     $set: {
       totpChallengeId: challengeId,
@@ -2744,11 +2760,14 @@ const refreshTokenHash = crypto
   .update(refreshToken)
   .digest("hex");
 
-    if (
-      !decoded.id ||
-      decoded.role !== "admin" ||
-      !Number.isInteger(decoded.tokenVersion)
-    ) {
+   if (
+  !decoded.id ||
+  decoded.role !== "admin" ||
+  !Number.isInteger(decoded.tokenVersion) ||
+  !Number.isInteger(decoded.exp) ||
+  decoded.exp <= Math.floor(Date.now() / 1000) ||
+  !Number.isInteger(decoded.sessionExpiresAt)
+){
       return res.status(401).json({
         success: false,
         message: "Invalid refresh token.",
@@ -2760,6 +2779,7 @@ const refreshTokenHash = crypto
   refreshToken: refreshTokenHash,
   isVerified: true,
   isBlocked: false,
+  isTotpEnabled: true,
 });
 
     if (
@@ -2834,6 +2854,7 @@ const newRefreshTokenHash = crypto
         isVerified: true,
         isBlocked: false,
         sessionExpiresAt: admin.sessionExpiresAt,
+        isTotpEnabled: true,
       },
       {
         $set: {
@@ -3508,7 +3529,7 @@ const changeAdminPassword = async (req, res) => {
 
 
 
-    const admin = await Admin.findById(adminId);
+    const admin = await Admin.findById(adminId).select("+password");
 
     if (!admin) {
       return res.status(404).json({ success: false, message: "Admin not found.",}); }

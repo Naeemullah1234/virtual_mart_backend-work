@@ -12,6 +12,7 @@ const {sendOTPEmail,sendAdminLoginLockoutAlert,} = require("../utils/sendEmail")
 const { decryptPayload } = require("../utils/emailPayloadEncryption");
 const { hashOTP } = require("../utils/otpHash");
 const Admin = require("../models/admin.model");
+const AdminSetup = require("../models/adminSetup.model");
 
 
 const LOCK_MINUTES = 10;
@@ -86,6 +87,27 @@ const processOTPEmail = async (job) => {
     return;
   }
 
+
+  let lockLost = false;
+
+const assertEmailJobLock = async () => {
+  if (lockLost) {
+    throw new Error("Email job lock lost. Sending cancelled.");
+  }
+
+  const ownsLock = await EmailJob.exists({
+    _id: emailJob._id,
+    status: "processing",
+    lockToken,
+    lockedUntil: { $gt: new Date() },
+  });
+
+  if (!ownsLock) {
+    lockLost = true;
+    throw new Error("Email job lock lost. Sending cancelled.");
+  }
+};
+
     // Renew MongoDB lock every 2 minutes
 const lockRenewal = setInterval(async () => {
   try {
@@ -94,6 +116,7 @@ const lockRenewal = setInterval(async () => {
         _id: emailJob._id,
         status: "processing",
         lockToken,
+          lockedUntil: { $gt: new Date() },
       },
       {
         $set: {
@@ -105,16 +128,19 @@ const lockRenewal = setInterval(async () => {
     );
 
     if (renewed.modifiedCount !== 1) {
+      lockLost = true;
       console.error(
         `MongoDB lock renewal failed: ${jobId}`
       );
     }
   } catch (error) {
-    console.error(
-      `MongoDB lock renewal error (${jobId}):`,
-      error.message
-    );
-  }
+  lockLost = true;
+
+  console.error(
+    `MongoDB lock renewal error (${jobId}):`,
+    error.message
+  );
+}
 }, 2 * 60 * 1000);
 
 lockRenewal.unref();
@@ -127,14 +153,40 @@ if (jobType === "adminLoginLockoutAlert") {
   const { email, lockUntil } = payload;
   const parsedLockUntil = new Date(lockUntil);
 
+
   if (
-    !email ||
-    email.trim().toLowerCase() !== emailJob.recipient ||
-    !lockUntil ||
-    Number.isNaN(parsedLockUntil.getTime())
-  ) {
-    throw new Error("Invalid admin lockout alert payload.");
+  !email ||
+  typeof email !== "string" ||
+  email.trim().toLowerCase() !== emailJob.recipient ||
+  !lockUntil ||
+  Number.isNaN(parsedLockUntil.getTime())
+) {
+  throw new Error("Invalid admin lockout alert payload.");
+}
+
+    if (parsedLockUntil.getTime() <= Date.now()) {
+    const error = new Error("Admin lockout alert has expired.");
+    error.code = "EMAIL_JOB_EXPIRED";
+    throw error;
   }
+
+  const activeLockout = await Admin.exists({
+  email: emailJob.recipient,
+  isVerified: true,
+  isBlocked: false,
+  loginLockedUntil: parsedLockUntil,
+});
+
+if (!activeLockout) {
+  const error = new Error(
+    "Admin lockout is no longer active."
+  );
+
+  error.code = "EMAIL_JOB_EXPIRED";
+  throw error;
+}
+
+await assertEmailJobLock();
 
   await sendAdminLoginLockoutAlert(email, parsedLockUntil);
 } else {
@@ -154,13 +206,49 @@ if (jobType === "sendOTP") {
 } else if (jobType === "sendAdminOTP") {
   otpRecord = await PendingAdminRegistration.findOne({
     email: emailJob.recipient,
+    registrationType: { $in: ["firstAdmin", "adminCreated"] },
+    emailOtpVerifiedAt: null,
+    otpAttempts: { $lt: 3 },
     expiresAt: { $gt: new Date() },
     otpExpiresAt: { $gt: new Date() },
   });
 
-}else if (jobType === "sendAdminApprovalOTP") {
+
+  
+
+
+} else if (jobType === "sendAdminApprovalOTP") {
+
+  const firstAdminSetup = await AdminSetup.findOne({
+  setupName: "first-admin",
+  isCompleted: true,
+  setupKeyDisabled: true,
+}).select("adminId");
+
+const approvingAdmin = firstAdminSetup?.adminId
+  ? await Admin.findOne({
+      _id: firstAdminSetup.adminId,
+      email: emailJob.recipient,
+      role: "admin",
+      isVerified: true,
+      isBlocked: false,
+      isTotpEnabled: true,
+    }).select("_id")
+  : null;
+
+if (!approvingAdmin) {
+  const error = new Error(
+    "Authorized Super Admin not found. Approval email cancelled."
+  );
+  error.code = "EMAIL_JOB_EXPIRED";
+  throw error;
+}
   otpRecord = await PendingAdminRegistration.findOne({
     email: email,
+    registrationType: "adminCreated",
+    approvalVerifiedAt: null,
+    approvalTotpVerifiedAt: null,
+    approvalOtpAttempts: { $lt: 3 },
     expiresAt: { $gt: new Date() },
     approvalOtpExpiresAt: { $gt: new Date() },
   });
@@ -180,6 +268,7 @@ if (jobType === "sendOTP") {
     isBlocked: false,
     otpPurpose: "forgotPassword",
     otpExpiresAt: { $gt: new Date() },
+    otpAttempts: { $lt: 3 },
   }).select("+otp");
 }
 if (!otpRecord) {
@@ -218,6 +307,7 @@ if (hashOTP(otp) !== savedOTPHash) {
   throw error;
 }
 
+await assertEmailJobLock();
     // 5. Send email
 await sendOTPEmail(
   jobType === "sendAdminApprovalOTP" ? emailJob.recipient : email,
@@ -234,6 +324,7 @@ await sendOTPEmail(
         _id: emailJob._id,
         status: "processing",
         lockToken,
+        lockedUntil: { $gt: new Date() },
       },
       {
         $set: {
@@ -259,8 +350,10 @@ await sendOTPEmail(
     const attempts = emailJob.attempts;
     const now = new Date();
 
-    const isExpired =
-  error.code === "OTP_EXPIRED_OR_REPLACED";
+    const isExpired = [
+  "OTP_EXPIRED_OR_REPLACED",
+  "EMAIL_JOB_EXPIRED",
+].includes(error.code);
     const isFinalAttempt =
       attempts >= emailJob.maxAttempts;
 

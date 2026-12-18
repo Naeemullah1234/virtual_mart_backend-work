@@ -45,12 +45,12 @@ const adminProtect = async (req, res, next) => {
     "firstName lastName email phone avatar role isVerified isBlocked isTotpEnabled lastLogin tokenVersion sessionExpiresAt"
   );
   
-
-
-    
-
-    if (!admin) {
-      return res.status(401).json({ success: false, message: "Admin not found.",});}
+if (!admin || admin.role !== "admin") {
+  return res.status(401).json({
+    success: false,
+    message: "Admin not found or invalid role.",
+  });
+}
 
 
    if (!admin.isVerified || !admin.isTotpEnabled) {

@@ -39,9 +39,12 @@ const dispatchEmailJobs = async () => {
 
     // 2. Recover jobs whose worker lock has expired
     const expiredLocks = await EmailJob.find({
-      status: "processing",
-      lockedUntil: { $lte: now },
-    })
+  status: "processing",
+  $or: [
+    { lockedUntil: { $lte: now } },
+    { lockedUntil: null },
+  ],
+})
       .select("_id attempts maxAttempts jobExpiresAt")
       .limit(BATCH_SIZE);
 
@@ -57,7 +60,10 @@ const dispatchEmailJobs = async () => {
           {
             _id: job._id,
             status: "processing",
-            lockedUntil: { $lte: now },
+           $or: [
+  { lockedUntil: { $lte: now } },
+  { lockedUntil: null },
+],
           },
           {
             $set: {
@@ -76,7 +82,10 @@ const dispatchEmailJobs = async () => {
           {
             _id: job._id,
             status: "processing",
-            lockedUntil: { $lte: now },
+           $or: [
+  { lockedUntil: { $lte: now } },
+  { lockedUntil: null },
+],
           },
           {
             $set: {
@@ -96,7 +105,10 @@ const dispatchEmailJobs = async () => {
           {
             _id: job._id,
             status: "processing",
-            lockedUntil: { $lte: now },
+           $or: [
+  { lockedUntil: { $lte: now } },
+  { lockedUntil: null },
+],
           },
           {
             $set: {

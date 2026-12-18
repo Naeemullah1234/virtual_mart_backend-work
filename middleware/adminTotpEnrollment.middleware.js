@@ -25,11 +25,13 @@ const adminTotpEnrollmentProtect = async (req, res, next) => {
 );
 
     if (
-      decoded.role !== "admin" ||
-      decoded.purpose !== "admin-totp-enrollment" ||
-      !decoded.id ||
-      typeof decoded.challengeId !== "string"
-    ) {
+  decoded.role !== "admin" ||
+  decoded.purpose !== "admin-totp-enrollment" ||
+  !decoded.id ||
+  typeof decoded.challengeId !== "string" ||
+  !Number.isInteger(decoded.exp) ||
+  decoded.exp <= Math.floor(Date.now() / 1000)
+) {
       return res.status(401).json({
         success: false,
         message: "Invalid enrollment token.",
