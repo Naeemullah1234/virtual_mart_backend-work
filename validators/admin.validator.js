@@ -2,7 +2,7 @@
 const nameRegex = /^[A-Za-z\s'-]+$/;
 
 const validateName = (name, fieldName = "Name") => {
-  if (!name || !name.trim()) {
+  if (typeof name !== "string" || !name.trim()) {
     return `${fieldName} is required.`;
   }
 
@@ -15,13 +15,12 @@ const validateName = (name, fieldName = "Name") => {
 
 
 
-const emailRegex =
-  /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const validateEmail = (email) => {
-  if (!email || !email.trim()) {
-    return "Email is required.";
-  }
+ if (typeof email !== "string" || !email.trim()) {
+  return "Email is required.";
+}
 
   if (!emailRegex.test(email.trim())) {
     return "Please enter a valid email address.";
@@ -32,11 +31,11 @@ const validateEmail = (email) => {
 
 
 
-const phoneRegex =
-  /^\+?[0-9]{10,15}$/;
+const phoneRegex = /^\+?[0-9]{10,15}$/;
+
 
 const validatePhone = (phone) => {
-  if (!phone || !phone.trim()) {
+  if (typeof phone !== "string" || !phone.trim()) {
     return "Phone is required.";
   }
 
@@ -47,13 +46,10 @@ const validatePhone = (phone) => {
   return null;
 };
 
-
-
-const passwordRegex =
-  /^(?=.*[0-9])(?=.*[!@#$%^&*])[A-Za-z0-9!@#$%^&*]{8,}$/;
+const passwordRegex = /^(?=.*[0-9])(?=.*[!@#$%^&*])[A-Za-z0-9!@#$%^&*]{8,}$/;
 
 const validatePassword = (password) => {
-  if (!password) {
+  if (typeof password !== "string" || !password) {
     return "Password is required.";
   }
 

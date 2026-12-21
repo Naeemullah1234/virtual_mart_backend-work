@@ -7,6 +7,7 @@ const ProductVariant = require("../models/productVariant.model");
 const { generateInvoicePDF } = require("../utils/generateInvoicePDF");
 const { sendInvoiceEmail,sendOrderStatusEmail} = require("../utils/sendEmail");
 const Customer = require("../models/customer.model");
+const { createEmailJob } = require("../services/emailJob.service");
 const fs = require("fs");
 const path = require("path");
 const Coupon = require("../models/coupon.model");

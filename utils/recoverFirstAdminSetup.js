@@ -52,12 +52,14 @@ const recoverFirstAdminSetup = async () => {
   }
 
   // Check whether TOTP verification was completed
-  const totpVerified =
-    pendingAdmin.emailOtpVerifiedAt &&
-    pendingAdmin.totpVerifiedAt &&
-    pendingAdmin.totpSecretEncrypted &&
-    new Date(pendingAdmin.totpVerifiedAt) <=
-      new Date(pendingAdmin.expiresAt);
+ const totpVerified =
+  pendingAdmin.emailOtpVerifiedAt &&
+  pendingAdmin.totpVerifiedAt &&
+  pendingAdmin.totpSecretEncrypted &&
+  pendingAdmin.expiresAt &&
+  new Date() <= new Date(pendingAdmin.expiresAt) &&
+  new Date(pendingAdmin.totpVerifiedAt) <=
+    new Date(pendingAdmin.expiresAt);
 
   // If TOTP was not verified, release an incomplete setup lock
   if (!totpVerified) {

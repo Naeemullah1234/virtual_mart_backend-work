@@ -1,6 +1,9 @@
 const crypto = require("crypto");
 
 const hashOTP = (otp) => {
+if (typeof otp !== "string" || otp.length === 0) {
+  throw new Error("Invalid value to hash.");
+}
   if (
   typeof process.env.OTP_SECRET !== "string" ||
   process.env.OTP_SECRET.length < 32
@@ -9,7 +12,7 @@ const hashOTP = (otp) => {
 }
   return crypto
     .createHmac("sha256", process.env.OTP_SECRET)
-    .update(String(otp))
+    .update(otp)
     .digest("hex");
 };
 

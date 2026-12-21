@@ -19,6 +19,12 @@ if (!/^[a-f0-9]{64}$/i.test(keyHex)) {
 };
 
 const encryptTOTPSecret = (secret) => {
+
+  // ADD THIS VALIDATION
+  if (typeof secret !== "string" || !secret.trim()) {
+    throw new Error("Invalid TOTP secret.");
+  }
+
   const iv = crypto.randomBytes(12);
 
   const cipher = crypto.createCipheriv(
@@ -36,7 +42,19 @@ const encryptTOTPSecret = (secret) => {
 };
 
 const decryptTOTPSecret = (encryptedData) => {
-  const [iv, authTag, encrypted] = encryptedData.split(":");
+
+  // ADD THIS VALIDATION
+  if (typeof encryptedData !== "string") {
+    throw new Error("Invalid encrypted TOTP data.");
+  }
+
+  const parts = encryptedData.split(":");
+
+  if (parts.length !== 3) {
+    throw new Error("Invalid encrypted TOTP data.");
+  }
+
+  const [iv, authTag, encrypted] = parts;
   if (
   !iv ||
   !authTag ||

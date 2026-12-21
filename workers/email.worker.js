@@ -8,11 +8,12 @@ const EmailJob = require("../models/emailJob.model");
 const PendingCustomerRegistration = require("../models/pendingCustomerRegistration.model");
 const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
 const Customer = require("../models/customer.model");
-const {sendOTPEmail,sendAdminLoginLockoutAlert,} = require("../utils/sendEmail");
+const {sendOTPEmail,sendAdminLoginLockoutAlert,sendOrderStatusEmail,sendInvoiceEmail,} = require("../utils/sendEmail");
 const { decryptPayload } = require("../utils/emailPayloadEncryption");
 const { hashOTP } = require("../utils/otpHash");
 const Admin = require("../models/admin.model");
 const AdminSetup = require("../models/adminSetup.model");
+const PendingAdminDeletion = require("../models/pendingAdminDeletion.model");
 
 
 const LOCK_MINUTES = 10;
@@ -197,7 +198,70 @@ if (!activeLockout) {
 
 await assertEmailJobLock();
 
-  await sendAdminLoginLockoutAlert(email, parsedLockUntil);
+await sendAdminLoginLockoutAlert(email, parsedLockUntil);
+
+} else if (
+  ["sendOrderStatus", "sendInvoice"].includes(jobType)
+) {
+  const { order, status, invoiceUrl } = payload;
+
+  if (
+    !order ||
+    typeof order !== "object" ||
+    Array.isArray(order) ||
+    typeof order.orderNumber !== "string" ||
+    typeof order.shippingAddress?.fullName !== "string" ||
+    !Number.isFinite(Number(order.grandTotal))
+  ) {
+    throw new Error("Invalid order email payload.");
+  }
+
+  await assertEmailJobLock();
+
+  if (jobType === "sendOrderStatus") {
+    const allowedStatuses = [
+      "confirmed",
+      "processing",
+      "shipped",
+      "delivered",
+      "cancelled",
+      "pending",
+    ];
+
+    if (!allowedStatuses.includes(status)) {
+      throw new Error("Invalid order status email payload.");
+    }
+
+    await sendOrderStatusEmail(
+      emailJob.recipient,
+      order,
+      status
+    );
+
+  } else {
+    if (typeof invoiceUrl !== "string") {
+      throw new Error("Invalid invoice URL.");
+    }
+
+    let parsedInvoiceUrl;
+
+    try {
+      parsedInvoiceUrl = new URL(invoiceUrl);
+    } catch {
+      throw new Error("Invalid invoice URL.");
+    }
+
+    if (parsedInvoiceUrl.protocol !== "https:") {
+      throw new Error("Invoice URL must use HTTPS.");
+    }
+
+    await sendInvoiceEmail(
+      emailJob.recipient,
+      order,
+      invoiceUrl
+    );
+  }
+
 } else {
 
   
@@ -293,16 +357,35 @@ if (!approvingAdmin) {
   error.code = "EMAIL_JOB_EXPIRED";
   throw error;
 }
-  otpRecord = await PendingAdminRegistration.findOne({
-   email: email?.trim().toLowerCase(),
-    registrationType: "adminCreated",
-    createdBy: firstAdminSetup.adminId,
-    approvalVerifiedAt: null,
-    approvalTotpVerifiedAt: null,
-    approvalOtpAttempts: { $lt: 3 },
-    expiresAt: { $gt: new Date() },
-    approvalOtpExpiresAt: { $gt: new Date() },
-  });
+  const normalizedEmail = email.trim().toLowerCase();
+
+otpRecord = await PendingAdminRegistration.findOne({
+  email: normalizedEmail,
+  registrationType: "adminCreated",
+  createdBy: firstAdminSetup.adminId,
+  approvalVerifiedAt: null,
+  approvalTotpVerifiedAt: null,
+  approvalOtpAttempts: { $lt: 3 },
+  expiresAt: { $gt: new Date() },
+  approvalOtpExpiresAt: { $gt: new Date() },
+});
+
+if (!otpRecord) {
+  const targetAdmin = await Admin.findOne({
+    email: normalizedEmail,
+    role: "admin",
+  }).select("_id");
+
+  if (targetAdmin) {
+    otpRecord = await PendingAdminDeletion.findOne({
+      targetAdmin: targetAdmin._id,
+      status: "pending",
+      approvalOtpAttempts: { $lt: 3 },
+      expiresAt: { $gt: new Date() },
+      approvalOtpExpiresAt: { $gt: new Date() },
+    });
+  }
+}
 
   } else if (jobType === "sendForgotPasswordOTP") {
   otpRecord = await Customer.findOne({
@@ -504,7 +587,9 @@ const startEmailWorker = async () => {
     "sendAdminOTP",
     "sendAdminApprovalOTP",
     "sendAdminForgotPasswordOTP",
-    "adminLoginLockoutAlert"
+    "adminLoginLockoutAlert",
+    "sendOrderStatus",
+    "sendInvoice",
   ].includes(job.name)
 ) {
   await processOTPEmail(job);

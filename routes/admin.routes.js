@@ -8,7 +8,8 @@ const { adminTotpEnrollmentProtect } = require("../middleware/adminTotpEnrollmen
 
 const { createAdmin,verifyAdminOTP,verifyAdminApprovalOTP,resendAdminOTP,loginAdmin,refreshAdminToken,getAdminProfile,verifyAdminTOTPLogin,setupCreatedAdminTOTP,resendAdminApprovalOTP,
     logoutAdmin,forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resetAdminSetupForDevelopment,setupAdminBackupCodes,setupFirstAdminTOTP,verifyCreatedAdminTOTP,
-  verifyFirstAdminTOTPSetup,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP,setupAdminTOTP, verifyAdminTOTPSetup} = require("../controllers/admin.controller");
+  verifyFirstAdminTOTPSetup,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,verifyFirstAdminOTP,resendFirstAdminOTP,setupAdminTOTP, verifyAdminTOTPSetup,
+    requestAdminDeletion,approveAdminDeletion,} = require("../controllers/admin.controller");
   const {getDashboardOverview,getSalesReport,getPendingOrders,getCancelledOrders,
     getLowStockProducts,getTopSellingProducts,getOrderStatusReport,} = require("../controllers/dashboard.controller");
 
@@ -24,8 +25,8 @@ router.post("/verify-first-admin-totp", adminTotpSetupLimiter, verifyFirstAdminT
 router.post("/create-admin", adminProtect,adminRegistrationLimiter, createAdmin);
 router.post("/verify-admin-otp", adminProtect,adminPasswordVerificationLimiter,verifyAdminOTP);
 router.post("/verify-admin-approval-otp",adminProtect,adminPasswordVerificationLimiter,verifyAdminApprovalOTP);
-router.post("/resend-admin-otp", adminProtect,adminPasswordVerificationLimiter,resendAdminOTP);
-router.post("/resend-admin-approval-otp",adminProtect,adminPasswordVerificationLimiter,resendAdminApprovalOTP);
+router.post("/resend-admin-otp",adminProtect,adminPasswordResetLimiter,resendAdminOTP);
+router.post("/resend-admin-approval-otp",adminProtect,adminPasswordResetLimiter,resendAdminApprovalOTP);
 
 // New Admin Authenticator enrollment
 router.post("/setup-created-admin-totp", adminTotpSetupLimiter, setupCreatedAdminTOTP);
@@ -41,6 +42,10 @@ router.get("/profile", adminProtect, getAdminProfile);
 router.get("/me", adminProtect, getCurrentAdmin);
 router.post("/logout", adminProtect, logoutAdmin);
 router.put("/change-password",adminProtect,adminPasswordVerificationLimiter,changeAdminPassword);
+
+// Admin Deletion
+router.post("/request-deletion", adminProtect, requestAdminDeletion);
+router.post("/approve-deletion", adminProtect, approveAdminDeletion);
 
 
 // Admin Authenticator 2FA

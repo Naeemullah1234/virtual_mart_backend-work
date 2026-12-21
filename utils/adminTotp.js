@@ -34,10 +34,27 @@ const regenerateTOTPQRCode = async (email, secret) => {
 };
 
 const verifyTOTP = (secret, token) => {
+  if (
+    typeof secret !== "string" ||
+    typeof token !== "string" ||
+    !/^\d{6}$/.test(token)
+  ) {
+    return false;
+  }
+
   return authenticator.check(token, secret);
 };
 
 const verifyTOTPWithStep = (secret, token) => {
+
+  if (
+    typeof secret !== "string" ||
+    typeof token !== "string" ||
+    !/^\d{6}$/.test(token)
+  ) {
+    return null;
+  }
+
   const delta = authenticator.checkDelta(token, secret);
 
   if (delta === null) {

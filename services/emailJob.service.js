@@ -11,9 +11,19 @@ const createEmailJob = async ({
   maxAttempts = 5,
   session = null,
 }) => {
-  if (!jobId || !type || !recipient || !payload) {
-    throw new Error("Required email job data is missing.");
-  }
+  if (
+  typeof jobId !== "string" ||
+  !jobId.trim() ||
+  typeof type !== "string" ||
+  !type.trim() ||
+  typeof recipient !== "string" ||
+  !recipient.trim() ||
+  !payload ||
+  typeof payload !== "object" ||
+  Array.isArray(payload)
+) {
+  throw new Error("Invalid or missing email job data.");
+}
 
   const normalizedRecipient = recipient.trim().toLowerCase();
   const encryptedPayload = encryptPayload(payload);

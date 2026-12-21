@@ -7,6 +7,7 @@ const createAdminLimiter = ({ windowMs, limit, prefix, message }) => {
   return rateLimit({
     windowMs,
     limit,
+    skip: () => process.env.NODE_ENV !== "production",
     standardHeaders: "draft-8",
     legacyHeaders: false,
 

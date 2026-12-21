@@ -10,7 +10,7 @@ const verifyAdminSetupKey = (providedKey) => {
     typeof setupKey !== "string" ||
 typeof providedKey !== "string" ||
 Buffer.byteLength(setupKey, "utf8") < 32 ||
-!providedKey
+providedKey.trim().length === 0
   ) {
     return false;
   }

@@ -112,7 +112,25 @@ const sendAdminLoginLockoutAlert = async (email, lockUntil) => {
 
    const sendInvoiceEmail = async (email, order, invoiceUrl) => {
   try {
-    const response = await fetch(invoiceUrl);
+    let parsedUrl;
+
+try {
+  parsedUrl = new URL(invoiceUrl);
+} catch {
+  throw new Error("Invalid invoice URL.");
+}
+
+if (
+  parsedUrl.protocol !== "https:" ||
+  parsedUrl.hostname !== "res.cloudinary.com"
+) {
+  throw new Error("Untrusted invoice URL.");
+}
+
+const response = await fetch(parsedUrl.toString(), {
+  redirect: "error",
+  signal: AbortSignal.timeout(15000),
+});
 
 if (!response.ok) {
   const errorDetails = await response.text();

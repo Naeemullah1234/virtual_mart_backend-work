@@ -40,7 +40,16 @@ const encryptPayload = (payload) => {
   ].join(":");
 };
 
-const decryptPayload = (encryptedPayload) => {
+
+  const decryptPayload = (encryptedPayload) => {
+
+  if (
+    typeof encryptedPayload !== "string" ||
+    !encryptedPayload.trim()
+  ) {
+    throw new Error("Invalid encrypted payload.");
+  }
+
   const key = getEncryptionKey();
 
   const parts = encryptedPayload.split(":");

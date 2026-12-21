@@ -1,6 +1,7 @@
 const Admin = require("../models/admin.model");
 const Customer = require("../models/customer.model");
 const PendingAdminRegistration = require("../models/pendingAdminRegistration.model");
+const PendingAdminDeletion = require("../models/pendingAdminDeletion.model");
 const User = require("../models/user.model");
 const PendingCustomerRegistration = require("../models/pendingCustomerRegistration.model");
 const bcrypt = require("bcryptjs");
@@ -503,6 +504,15 @@ const verifyAdminOTP = async (req, res) => {
         message: "Valid email and OTP are required.",
       });
     }
+
+    if (!process.env.ADMIN_TOTP_CHALLENGE_SECRET) {
+  console.error("ADMIN_TOTP_CHALLENGE_SECRET is not configured.");
+
+  return res.status(500).json({
+    success: false,
+    message: "Server configuration error.",
+  });
+}
 
     // Only First Admin can verify registration
     const setup = await AdminSetup.findOne({
@@ -1780,7 +1790,7 @@ if (!setup || !req.admin.isTotpEnabled) {
 
     const { email } = req.body;
 
-    if (!email) {
+  if (typeof email !== "string" || !validateEmail(email)) {
       return res.status(400).json({
         success: false,
         message: "Email is required.",
@@ -1972,10 +1982,21 @@ const setupAdminTOTP = async (req, res) => {
       });
     }
 
-    if (admin.totpSecret) {
-  return res.status(400).json({
-    success: false,
-    message: "Authenticator setup is already pending. Verify the existing setup first.",
+if (admin.totpSecret) {
+  const existingSecret = decryptTOTPSecret(admin.totpSecret);
+
+  const qrCode = await regenerateTOTPQRCode(
+    admin.email,
+    existingSecret
+  );
+
+  res.set("Cache-Control", "no-store");
+
+  return res.status(200).json({
+    success: true,
+    message: "Existing Authenticator QR code retrieved.",
+    qrCode,
+    manualEntryKey: existingSecret,
   });
 }
 
@@ -3348,6 +3369,8 @@ if (!updatedAdmin) {
   });
 }
 
+res.set("Cache-Control", "no-store");
+
     return res.status(200).json({ success: true, message: "Password reset successfully. Please login again.", });
 
   } catch (error) {
@@ -3370,7 +3393,7 @@ const normalizedEmail = email.trim().toLowerCase();
 
 const admin = await Admin.findOne({
   email: normalizedEmail,
-}).select("+resetTokenExpiresAt");
+}).select("+otp +resetToken +resetTokenExpiresAt");
 
     if (!admin || !admin.isVerified || admin.isBlocked) {
   return res.status(200).json({
@@ -4385,8 +4408,361 @@ const resetAdminSetupForDevelopment = async (req, res) => {
   }
 };
 
+const requestAdminDeletion = async (req, res) => {
+  try {
+    if (!req.admin) {
+      return res.status(401).json({
+        success: false,
+        message: "Admin authentication required.",
+      });
+    }
+
+    const { adminId } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(adminId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid Admin ID is required.",
+      });
+    }
+
+    // Admin cannot delete their own account
+    if (String(adminId) === String(req.admin._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "You cannot delete your own account.",
+      });
+    }
+
+    // Identify Super Admin
+    const setup = await AdminSetup.findOne({
+      setupName: "first-admin",
+      isCompleted: true,
+    });
+
+    if (!setup?.adminId) {
+      return res.status(403).json({
+        success: false,
+        message: "Super Admin setup not found.",
+      });
+    }
+
+    // Super Admin cannot be deleted
+    if (String(adminId) === String(setup.adminId)) {
+      return res.status(403).json({
+        success: false,
+        message: "Super Admin account cannot be deleted.",
+      });
+    }
+
+    const targetAdmin = await Admin.findById(adminId);
+
+    if (!targetAdmin) {
+      return res.status(404).json({
+        success: false,
+        message: "Admin not found.",
+      });
+    }
+
+    const firstAdmin = await Admin.findById(setup.adminId);
+
+    if (
+      !firstAdmin ||
+      !firstAdmin.isVerified ||
+      firstAdmin.isBlocked ||
+      !firstAdmin.isTotpEnabled
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Super Admin is not authorized.",
+      });
+    }
+
+    const now = new Date();
+
+    const existingRequest = await PendingAdminDeletion.findOne({
+      targetAdmin: targetAdmin._id,
+      status: "pending",
+      expiresAt: { $gt: now },
+    });
+
+    if (existingRequest) {
+      return res.status(409).json({
+        success: false,
+        message: "Deletion request is already pending.",
+      });
+    }
+
+    const otp = generateOTP();
+    const otpExpiresAt = new Date(now.getTime() + 2 * 60 * 1000);
+
+    const deletionRequest = await PendingAdminDeletion.create({
+      targetAdmin: targetAdmin._id,
+      requestedBy: req.admin._id,
+      approvalOtpHash: hashOTP(otp),
+      approvalOtpExpiresAt: otpExpiresAt,
+      expiresAt: new Date(now.getTime() + 15 * 60 * 1000),
+    });
+
+    await createEmailJob({
+      jobId: crypto.randomUUID(),
+      type: "sendAdminApprovalOTP",
+      recipient: firstAdmin.email,
+      payload: {
+        email: targetAdmin.email,
+        otp,
+      },
+      jobExpiresAt: otpExpiresAt,
+      maxAttempts: 5,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Admin deletion request submitted. Approval OTP sent to Super Admin.",
+      requestId: deletionRequest._id,
+    });
+
+  } catch (error) {
+    console.error("REQUEST ADMIN DELETION ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
+
+const approveAdminDeletion = async (req, res) => {
+  try {
+    if (!req.admin) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+    }
+
+    const { requestId, otp, totpToken } = req.body;
+
+    if (
+      !mongoose.Types.ObjectId.isValid(requestId) ||
+      typeof otp !== "string" ||
+      typeof totpToken !== "string" ||
+      !/^\d{6}$/.test(otp.trim()) ||
+      !/^\d{6}$/.test(totpToken.trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid request ID, OTP and Authenticator code are required.",
+      });
+    }
+
+    const setup = await AdminSetup.findOne({
+      setupName: "first-admin",
+      isCompleted: true,
+      adminId: req.admin._id,
+    });
+
+    if (!setup) {
+      return res.status(403).json({
+        success: false,
+        message: "Only Super Admin can approve deletion.",
+      });
+    }
+
+    const firstAdmin = await Admin.findById(setup.adminId)
+      .select("+totpSecret +lastTotpApprovalStep");
+
+    if (
+      !firstAdmin ||
+      !firstAdmin.isVerified ||
+      firstAdmin.isBlocked ||
+      !firstAdmin.isTotpEnabled ||
+      !firstAdmin.totpSecret
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Super Admin Authenticator is not authorized.",
+      });
+    }
+
+    const request = await PendingAdminDeletion.findOne({
+      _id: requestId,
+      status: "pending",
+      expiresAt: { $gt: new Date() },
+    });
+
+    if (!request) {
+      return res.status(404).json({
+        success: false,
+        message: "Pending deletion request not found or expired.",
+      });
+    }
+
+    if (
+      String(request.targetAdmin) === String(setup.adminId) ||
+      String(request.targetAdmin) === String(firstAdmin._id)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Super Admin cannot be deleted.",
+      });
+    }
+
+    if (
+      !request.approvalOtpExpiresAt ||
+      request.approvalOtpExpiresAt <= new Date()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Approval OTP expired.",
+      });
+    }
+
+    if (request.approvalOtpAttempts >= 3 ||
+        request.approvalTotpAttempts >= 3) {
+      return res.status(429).json({
+        success: false,
+        message: "Maximum verification attempts reached.",
+      });
+    }
+
+    if (hashOTP(otp.trim()) !== request.approvalOtpHash) {
+      const failed = await PendingAdminDeletion.findOneAndUpdate(
+        {
+          _id: request._id,
+          status: "pending",
+          approvalOtpHash: request.approvalOtpHash,
+          approvalOtpAttempts: { $lt: 3 },
+        },
+        { $inc: { approvalOtpAttempts: 1 } },
+        { new: true }
+      );
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid approval OTP.",
+        remainingAttempts: failed
+          ? Math.max(0, 3 - failed.approvalOtpAttempts)
+          : 0,
+      });
+    }
+
+    const secret = decryptTOTPSecret(firstAdmin.totpSecret);
+    const acceptedStep = verifyTOTPWithStep(secret, totpToken.trim());
+
+    if (acceptedStep === null) {
+      const failed = await PendingAdminDeletion.findOneAndUpdate(
+        {
+          _id: request._id,
+          status: "pending",
+          approvalTotpAttempts: { $lt: 3 },
+        },
+        { $inc: { approvalTotpAttempts: 1 } },
+        { new: true }
+      );
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Authenticator code.",
+        remainingAttempts: failed
+          ? Math.max(0, 3 - failed.approvalTotpAttempts)
+          : 0,
+      });
+    }
+
+    const consumedStep = await Admin.findOneAndUpdate(
+      {
+        _id: firstAdmin._id,
+        isVerified: true,
+        isBlocked: false,
+        isTotpEnabled: true,
+        $or: [
+          { lastTotpApprovalStep: { $lt: acceptedStep } },
+          { lastTotpApprovalStep: { $exists: false } },
+        ],
+      },
+      { $set: { lastTotpApprovalStep: acceptedStep } },
+      { new: true }
+    );
+
+    if (!consumedStep) {
+      return res.status(409).json({
+        success: false,
+        message: "Authenticator code already used. Please wait for a new code.",
+      });
+    }
+
+    const approvedRequest = await PendingAdminDeletion.findOneAndUpdate(
+      {
+        _id: request._id,
+        status: "pending",
+        approvalOtpHash: request.approvalOtpHash,
+        approvalOtpExpiresAt: { $gt: new Date() },
+        approvalOtpAttempts: { $lt: 3 },
+        approvalTotpAttempts: { $lt: 3 },
+      },
+      {
+        $set: {
+          status: "approved",
+          approvalVerifiedAt: new Date(),
+          approvalTotpVerifiedAt: new Date(),
+          approvalOtpHash: null,
+          approvalOtpExpiresAt: null,
+        },
+      },
+      { new: true }
+    );
+
+    if (!approvedRequest) {
+      return res.status(409).json({
+        success: false,
+        message: "Deletion request is no longer available.",
+      });
+    }
+
+    // Delete only the approved target Admin
+
+    if (String(approvedRequest.targetAdmin) === String(setup.adminId)) {
+  return res.status(403).json({
+    success: false,
+    message: "Super Admin account cannot be deleted.",
+  });
+}
+
+const deletedAdmin = await Admin.findByIdAndDelete(
+  approvedRequest.targetAdmin
+);
+   
+   
+    if (!deletedAdmin) {
+      return res.status(404).json({
+        success: false,
+        message: "Target Admin not found or could not be deleted.",
+      });
+    }
+
+    await PendingAdminDeletion.updateOne(
+      { _id: approvedRequest._id, status: "approved" },
+      { $set: { status: "completed" } }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Admin deleted successfully after Super Admin approval.",
+    });
+
+  } catch (error) {
+    console.error("APPROVE ADMIN DELETION ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
+
 
 module.exports = { createAdmin,verifyAdminOTP,resendFirstAdminOTP,resendAdminOTP,verifyFirstAdminOTP,verifyAdminTOTPLogin,setupFirstAdminTOTP,setupCreatedAdminTOTP,
-  verifyCreatedAdminTOTP,resendAdminApprovalOTP,
+  verifyCreatedAdminTOTP,resendAdminApprovalOTP,requestAdminDeletion,approveAdminDeletion,
   loginAdmin,getAdminProfile,logoutAdmin, refreshAdminToken,resetAdminSetupForDevelopment,verifyAdminApprovalOTP,setupAdminBackupCodes,verifyFirstAdminTOTPSetup,
   forgotAdminPassword,verifyForgotPasswordOTP,resetAdminPassword,resendForgotPasswordOTP,getCurrentAdmin,changeAdminPassword,setupAdminTOTP,verifyAdminTOTPSetup};
