@@ -149,6 +149,15 @@ lockRenewal.unref();
 
     const payload = decryptPayload(emailJob.payloadEncrypted);
 
+    if (
+  !payload ||
+  typeof payload !== "object" ||
+  Array.isArray(payload)
+) {
+  throw new Error("Invalid email job payload.");
+}
+
+
 if (jobType === "adminLoginLockoutAlert") {
   const { email, lockUntil } = payload;
   const parsedLockUntil = new Date(lockUntil);
@@ -196,6 +205,16 @@ let otpRecord;
 
 const { email, otp } = payload;
 
+if (
+  typeof email !== "string" ||
+  !email.trim() ||
+  typeof otp !== "string" ||
+  !/^\d{6}$/.test(otp) ||
+  !otp.trim()
+) {
+  throw new Error("Invalid OTP email payload.");
+}
+
 if (jobType === "sendOTP") {
   otpRecord = await PendingCustomerRegistration.findOne({
     email: emailJob.recipient,
@@ -204,16 +223,47 @@ if (jobType === "sendOTP") {
   });
 
 } else if (jobType === "sendAdminOTP") {
-  otpRecord = await PendingAdminRegistration.findOne({
-    email: emailJob.recipient,
-    registrationType: { $in: ["firstAdmin", "adminCreated"] },
-    emailOtpVerifiedAt: null,
-    otpAttempts: { $lt: 3 },
-    expiresAt: { $gt: new Date() },
-    otpExpiresAt: { $gt: new Date() },
-  });
+ otpRecord = await PendingAdminRegistration.findOne({
+  email: emailJob.recipient,
+  registrationType: { $in: ["firstAdmin", "adminCreated"] },
+  emailOtpVerifiedAt: null,
+  otpAttempts: { $lt: 3 },
+  expiresAt: { $gt: new Date() },
+  otpExpiresAt: { $gt: new Date() },
+});
 
+if (
+  otpRecord &&
+  otpRecord.registrationType === "adminCreated"
+) {
+  const firstAdminSetup = await AdminSetup.findOne({
+    setupName: "first-admin",
+    isCompleted: true,
+    setupKeyDisabled: true,
+  }).select("adminId");
 
+  const approvingAdmin = firstAdminSetup?.adminId
+    ? await Admin.findOne({
+        _id: firstAdminSetup.adminId,
+        role: "admin",
+        isVerified: true,
+        isBlocked: false,
+        isTotpEnabled: true,
+      }).select("_id")
+    : null;
+
+  if (
+  !approvingAdmin ||
+  !otpRecord.createdBy ||
+  otpRecord.createdBy.toString() !== approvingAdmin._id.toString()
+) {
+    const error = new Error(
+      "Admin registration is no longer authorized."
+    );
+    error.code = "EMAIL_JOB_EXPIRED";
+    throw error;
+  }
+}
   
 
 
@@ -244,8 +294,9 @@ if (!approvingAdmin) {
   throw error;
 }
   otpRecord = await PendingAdminRegistration.findOne({
-    email: email,
+   email: email?.trim().toLowerCase(),
     registrationType: "adminCreated",
+    createdBy: firstAdminSetup.adminId,
     approvalVerifiedAt: null,
     approvalTotpVerifiedAt: null,
     approvalOtpAttempts: { $lt: 3 },
@@ -300,9 +351,24 @@ if (!otpRecord) {
     : otpRecord.otpHash;
    
 
-if (hashOTP(otp) !== savedOTPHash) {
-  const error = new Error("OTP has been replaced by a newer OTP.");
+if (
+  typeof savedOTPHash !== "string" ||
+  !/^[a-f0-9]{64}$/i.test(savedOTPHash)
+) {
+  const error = new Error("Invalid or missing saved OTP hash.");
+  error.code = "OTP_EXPIRED_OR_REPLACED";
+  throw error;
+}
 
+const incomingOTPHash = hashOTP(otp);
+
+if (
+  !crypto.timingSafeEqual(
+    Buffer.from(incomingOTPHash, "hex"),
+    Buffer.from(savedOTPHash, "hex")
+  )
+) {
+  const error = new Error("OTP has been replaced by a newer OTP.");
   error.code = "OTP_EXPIRED_OR_REPLACED";
   throw error;
 }
@@ -404,6 +470,7 @@ await sendOTPEmail(
         _id: emailJob._id,
         status: "processing",
         lockToken,
+        lockedUntil: { $gt: new Date() },
       },
       update
     );

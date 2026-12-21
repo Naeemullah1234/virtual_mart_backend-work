@@ -168,12 +168,26 @@ const dispatchEmailJobs = async () => {
 }
         );
 
-      } catch (error) {
-        console.error(
-          `Email dispatch failed (${job.jobId}):`,
-          error.message
-        );
-      }
+    } catch (error) {
+  console.error(
+    `Email dispatch failed (${job.jobId}):`,
+    error.message
+  );
+
+  await EmailJob.updateOne(
+    {
+      _id: job._id,
+      status: "queued",
+    },
+    {
+      $set: {
+        status: "pending",
+        nextAttemptAt: new Date(Date.now() + 5000),
+        lastError: `Dispatch failed: ${error.message}`,
+      },
+    }
+  );
+}
     }
 
   } catch (error) {
