@@ -54,7 +54,16 @@ router.post("/verify-totp-setup", adminTotpEnrollmentProtect, adminTotpSetupLimi
 router.post("/setup-backup-codes",adminProtect,adminBackupCodeLimiter,setupAdminBackupCodes);
 
 // Forgot password
-router.post("/forgot-password", adminPasswordResetLimiter, forgotAdminPassword);
+ router.post("/forgot-password", adminPasswordResetLimiter, forgotAdminPassword);
+// router.post(
+//   "/forgot-password",
+//   (req, res, next) => {
+//     console.log("FORGOT PASSWORD BODY:", req.body);
+//     next();
+//   },
+//   adminPasswordResetLimiter,
+//   forgotAdminPassword
+// );
 router.post("/verify-forgot-password-otp", adminPasswordVerificationLimiter, verifyForgotPasswordOTP);
 router.post("/reset-password", adminPasswordVerificationLimiter, resetAdminPassword);
 router.post("/resend-forgot-password-otp", adminPasswordResetLimiter, resendForgotPasswordOTP);

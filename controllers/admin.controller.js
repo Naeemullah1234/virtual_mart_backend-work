@@ -496,7 +496,7 @@ const verifyAdminOTP = async (req, res) => {
     if (
   typeof email !== "string" ||
   typeof otp !== "string" ||
-  !validateEmail(email) ||
+   validateEmail(email) !== null ||
   !/^\d{6}$/.test(otp.trim())
 ) {
       return res.status(400).json({
@@ -1352,7 +1352,7 @@ const verifyAdminApprovalOTP = async (req, res) => {
   typeof email !== "string" ||
   typeof otp !== "string" ||
   typeof totpToken !== "string" ||
-  !validateEmail(email) ||
+  validateEmail(email) !== null ||
   !/^\d{6}$/.test(otp.trim()) ||
   !/^\d{6}$/.test(totpToken.trim())
 ) {
@@ -1718,7 +1718,7 @@ const resendFirstAdminOTP = async (req, res) => {
   try {
     const { email } = req.body;
 
-   if (typeof email !== "string" || !validateEmail(email)) {
+  if (typeof email !== "string" || validateEmail(email) !== null) {
   return res.status(400).json({
     success: false,
     message: "Please provide a valid email address.",
@@ -1790,7 +1790,7 @@ if (!setup || !req.admin.isTotpEnabled) {
 
     const { email } = req.body;
 
-  if (typeof email !== "string" || !validateEmail(email)) {
+  if (typeof email !== "string" || validateEmail(email) !== null) {
       return res.status(400).json({
         success: false,
         message: "Email is required.",
@@ -2388,7 +2388,7 @@ if (!updatedAdmin) {
 if (
   typeof email !== "string" ||
   typeof password !== "string" ||
-  !validateEmail(email) ||
+  validateEmail(email) !== null ||
   !password
 ) {
   return res.status(400).json({
@@ -2917,109 +2917,255 @@ const newRefreshTokenHash = crypto
 };
 
 
-  const forgotAdminPassword = async (req, res) => {
-  try {
-    const { email } = req.body;
 
-    if (typeof email !== "string" || !validateEmail(email)) {
+const forgotAdminPassword = async (req, res) => {
+  try {
+    const { email, token } = req.body;
+
+    if (
+      typeof email !== "string" ||
+      validateEmail(email) !== null ||
+      typeof token !== "string" ||
+      !/^\d{6}$/.test(token.trim())
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Email is required.",
+        message: "Valid email and 6-digit Authenticator code are required.",
       });
     }
 
     const normalizedEmail = email.trim().toLowerCase();
+    const normalizedToken = token.trim();
+    const now = new Date();
 
-   const admin = await Admin.findOne({
-  email: normalizedEmail,
-}).select("+resetTokenExpiresAt");
+    const admin = await Admin.findOne({
+      email: normalizedEmail,
+    }).select(
+      "+totpSecret +lastTotpLoginStep +resetTransactionId"
+    );
 
-    if (!admin) {
-  return res.status(200).json({
-    success: true,
-    message: "If the account is eligible, password reset instructions will be sent.",
-  });
-}
+    if (!admin || !admin.isVerified || admin.isBlocked) {
+      return res.status(200).json({
+        success: true,
+        message: "If the account is eligible, password reset instructions will be sent.",
+      });
+    }
 
-    if (!admin.isVerified || admin.isBlocked) {
-  return res.status(200).json({
-    success: true,
-    message: "If the account is eligible, password reset instructions will be sent.",
-  });
-}
+    if (!admin.isTotpEnabled || !admin.totpSecret) {
+      return res.status(403).json({
+        success: false,
+        message: "Authenticator 2FA is not enabled.",
+      });
+    }
 
-if (
-  admin.otpPurpose === "forgotPasswordVerified" &&
-  admin.resetTokenExpiresAt &&
-  admin.resetTokenExpiresAt > new Date()
-) {
-  return res.status(200).json({
-    success: true,
-    message: "If the account is eligible, password reset instructions will be sent.",
-  });
-}
+    // Prevent creating another transaction during active reset.
+    if (
+      admin.otpPurpose === "forgotPasswordVerified" &&
+      admin.resetTokenExpiresAt &&
+      admin.resetTokenExpiresAt > now
+    ) {
+      return res.status(200).json({
+        success: true,
+        message: "If the account is eligible, password reset instructions will be sent.",
+      });
+    }
 
-   if (
-  admin.otpResendAvailableAt &&
-  new Date() < admin.otpResendAvailableAt
-) {
-  return res.status(200).json({
-    success: true,
-    message: "If the account is eligible, password reset instructions will be sent.",
-  });
-}
+    // Check resend cooldown before consuming TOTP.
+    if (
+      admin.otpResendAvailableAt &&
+      now < admin.otpResendAvailableAt
+    ) {
+      return res.status(200).json({
+        success: true,
+        message: "If the account is eligible, password reset instructions will be sent.",
+      });
+    }
 
+    // Generate a new transaction.
+    const rawTransactionId = crypto.randomBytes(32).toString("hex");
+    const transactionIdHash = hashOTP(rawTransactionId);
+    const transactionExpiresAt = new Date(
+      now.getTime() + 10 * 60 * 1000
+    );
+
+    // Start transaction. This also replaces any previous pending transaction.
+    const initiatedAdmin = await Admin.findOneAndUpdate(
+      {
+        _id: admin._id,
+        isVerified: true,
+        isBlocked: false,
+        isTotpEnabled: true,
+        totpSecret: admin.totpSecret,
+      },
+      {
+        $set: {
+          resetTransactionId: transactionIdHash,
+          resetTransactionStatus: "INITIATED",
+          resetTransactionExpiresAt: transactionExpiresAt,
+          resetTransactionAttempts: 0,
+
+          otp: null,
+          otpExpiresAt: null,
+          otpPurpose: null,
+          otpAttempts: 0,
+
+          resetToken: null,
+          resetTokenExpiresAt: null,
+        },
+      },
+      { new: true }
+    );
+
+    if (!initiatedAdmin) {
+      return res.status(409).json({
+        success: false,
+        message: "Unable to initiate password reset. Please try again.",
+      });
+    }
+
+    // Verify first TOTP.
+    const secret = decryptTOTPSecret(admin.totpSecret);
+    const acceptedStep = verifyTOTPWithStep(
+      secret,
+      normalizedToken
+    );
+
+    if (acceptedStep === null) {
+      const failed = await Admin.findOneAndUpdate(
+        {
+          _id: admin._id,
+          resetTransactionId: transactionIdHash,
+          resetTransactionStatus: "INITIATED",
+          resetTransactionExpiresAt: { $gt: new Date() },
+          resetTransactionAttempts: { $lt: 3 },
+        },
+        {
+          $inc: { resetTransactionAttempts: 1 },
+        },
+        { new: true }
+      );
+
+      if (failed && failed.resetTransactionAttempts >= 3) {
+        await Admin.updateOne(
+          {
+            _id: admin._id,
+            resetTransactionId: transactionIdHash,
+            resetTransactionStatus: "INITIATED",
+          },
+          {
+            $set: {
+              resetTransactionStatus: "INVALIDATED",
+            },
+          }
+        );
+
+        return res.status(429).json({
+          success: false,
+          message: "Maximum Authenticator attempts reached. Please start again.",
+        });
+      }
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Authenticator code.",
+      });
+    }
+
+    // Atomically prevent TOTP replay and advance transaction.
+    const totpUpdated = await Admin.findOneAndUpdate(
+      {
+        _id: admin._id,
+        isVerified: true,
+        isBlocked: false,
+        isTotpEnabled: true,
+        totpSecret: admin.totpSecret,
+
+        resetTransactionId: transactionIdHash,
+        resetTransactionStatus: "INITIATED",
+        resetTransactionExpiresAt: { $gt: new Date() },
+
+        $or: [
+          { lastTotpLoginStep: { $lt: acceptedStep } },
+          { lastTotpLoginStep: { $exists: false } },
+          { lastTotpLoginStep: null },
+        ],
+      },
+      {
+        $set: {
+          lastTotpLoginStep: acceptedStep,
+          resetTransactionStatus: "FIRST_TOTP_VERIFIED",
+        },
+      },
+      { new: true }
+    );
+
+    if (!totpUpdated) {
+      await Admin.updateOne(
+        {
+          _id: admin._id,
+          resetTransactionId: transactionIdHash,
+          resetTransactionStatus: "INITIATED",
+        },
+        {
+          $set: {
+            resetTransactionStatus: "INVALIDATED",
+          },
+        }
+      );
+
+      return res.status(409).json({
+        success: false,
+        message: "Authenticator code already used or transaction expired. Please try again.",
+      });
+    }
+
+    // Generate email OTP.
     const otp = generateOTP();
     const otpExpiresAt = new Date(Date.now() + 2 * 60 * 1000);
 
-    const now = new Date();
+    const updatedAdmin = await Admin.findOneAndUpdate(
+      {
+        _id: admin._id,
+        isVerified: true,
+        isBlocked: false,
 
-const updatedAdmin = await Admin.findOneAndUpdate(
-{
-  _id: admin._id,
-  isVerified: true,
-  isBlocked: false,
-  $and: [
-    {
-      $or: [
-        { otpPurpose: { $in: [null, "forgotPassword"] } },
+        resetTransactionId: transactionIdHash,
+        resetTransactionStatus: "FIRST_TOTP_VERIFIED",
+        resetTransactionExpiresAt: { $gt: new Date() },
+      },
+      {
+        $set: {
+          otp: hashOTP(otp),
+          otpExpiresAt,
+          otpPurpose: "forgotPassword",
+          otpAttempts: 0,
+          otpResendAvailableAt: new Date(Date.now() + 60 * 1000),
+          resetTransactionStatus: "EMAIL_OTP_SENT",
+        },
+      },
+      { new: true }
+    );
+
+    if (!updatedAdmin) {
+      await Admin.updateOne(
         {
-          otpPurpose: "forgotPasswordVerified",
-          resetTokenExpiresAt: { $lte: now },
+          _id: admin._id,
+          resetTransactionId: transactionIdHash,
         },
         {
-          otpPurpose: "forgotPasswordVerified",
-          resetTokenExpiresAt: null,
-        },
-      ],
-    },
-    {
-      $or: [
-        { otpResendAvailableAt: null },
-        { otpResendAvailableAt: { $lte: now } },
-      ],
-    },
-  ],
-},
-  {
-    $set: {
-      otp: hashOTP(otp),
-      otpExpiresAt,
-      otpPurpose: "forgotPassword",
-      otpAttempts: 0,
-      otpResendAvailableAt: new Date(now.getTime() + 60 * 1000),
-    },
-  },
-  { new: true }
-);
+          $set: {
+            resetTransactionStatus: "INVALIDATED",
+          },
+        }
+      );
 
-if (!updatedAdmin) {
-  return res.status(200).json({
-  success: true,
-  message: "Password reset OTP is being processed.",
-});
-}
+      return res.status(409).json({
+        success: false,
+        message: "Password reset transaction expired. Please start again.",
+      });
+    }
 
+    // Queue email.
     try {
       await createEmailJob({
         jobId: crypto.randomUUID(),
@@ -3033,29 +3179,37 @@ if (!updatedAdmin) {
         maxAttempts: 5,
       });
     } catch (emailError) {
-     await Admin.updateOne(
-  {
-    _id: admin._id,
-    otp: hashOTP(otp),
-    otpPurpose: "forgotPassword",
-  },
-  {
-    $set: {
-      otp: null,
-      otpExpiresAt: null,
-      otpPurpose: null,
-      otpAttempts: 0,
-      otpResendAvailableAt: null,
-    },
-  }
-);
+      await Admin.updateOne(
+        {
+          _id: admin._id,
+          resetTransactionId: transactionIdHash,
+          resetTransactionStatus: "EMAIL_OTP_SENT",
+          otp: hashOTP(otp),
+        },
+        {
+          $set: {
+            otp: null,
+            otpExpiresAt: null,
+            otpPurpose: null,
+            otpAttempts: 0,
+            otpResendAvailableAt: null,
+            resetTransactionStatus: "INVALIDATED",
+          },
+        }
+      );
+
       throw emailError;
     }
 
+    res.set("Cache-Control", "no-store");
+
     return res.status(200).json({
-  success: true,
-  message: "If the account is eligible, password reset instructions will be sent.",
-});
+      success: true,
+      message: "If the account is eligible, password reset instructions will be sent.",
+      resetTransactionId: rawTransactionId,
+      expiresAt: transactionExpiresAt,
+    });
+
   } catch (error) {
     console.log("FORGOT ADMIN PASSWORD ERROR:", error);
 
@@ -3066,210 +3220,215 @@ if (!updatedAdmin) {
   }
 };
 
+
+
 const verifyForgotPasswordOTP = async (req, res) => {
   try {
-
-    const { email, otp } = req.body;
+    const { email, otp, resetTransactionId } = req.body;
 
     if (
-  typeof email !== "string" ||
-  typeof otp !== "string" ||
-  !validateEmail(email) ||
-  !/^\d{6}$/.test(otp.trim())
-) {
-  return res.status(400).json({
-    success: false,
-    message: "Valid email and 6-digit OTP are required.",
-  });
-}
+      typeof email !== "string" ||
+      validateEmail(email) !== null ||
+      typeof otp !== "string" ||
+      !/^\d{6}$/.test(otp.trim()) ||
+      typeof resetTransactionId !== "string" ||
+      resetTransactionId.length !== 64
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid email, email OTP and reset transaction ID are required.",
+      });
+    }
 
     const normalizedEmail = email.trim().toLowerCase();
+    const normalizedOTP = otp.trim();
+    const transactionIdHash = hashOTP(resetTransactionId);
+    const now = new Date();
 
-    const normalizedOTP = String(otp).trim();
- 
+    const admin = await Admin.findOne({
+      email: normalizedEmail,
+    }).select(
+      "+otp +resetTransactionId"
+    );
 
-  const admin = await Admin.findOne({
-  email: normalizedEmail,
-}).select("+otp");
-
-    if (!admin) {
-  return res.status(200).json({
-    success: true,
-    message: "If the account and OTP are valid, password reset can continue.",
-  });
-}
-
-   
-
-   if (!admin.isVerified || admin.isBlocked) {
-  return res.status(200).json({
-    success: true,
-    message: "If the account and OTP are valid, password reset can continue.",
-  });
-}
-
-    if (admin.otpPurpose !== "forgotPassword") {
-  return res.status(200).json({
-    success: true,
-    message: "If the account and OTP are valid, password reset can continue.",
-  });
-}
-
-
-    if (!admin.otp || !admin.otpExpiresAt) {
-      return res.status(400).json({ success: false, message: "OTP not found. Please request a new OTP.",}); }
-
-   
-       const now = new Date();
-
-if (admin.otpExpiresAt <= now) {
-  await Admin.findOneAndUpdate(
-    {
-      _id: admin._id,
-      isVerified: true,
-      isBlocked: false,
-      otp: admin.otp,
-      otpPurpose: "forgotPassword",
-      otpExpiresAt: { $lte: now },
-    },
-    {
-      $set: {
-        otp: null,
-        otpExpiresAt: null,
-        otpPurpose: null,
-        otpAttempts: 0,
-        resetToken: null,
-        resetTokenExpiresAt: null,
-
-      },
+    if (!admin || !admin.isVerified || admin.isBlocked) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired password reset transaction.",
+      });
     }
-  );
 
-  return res.status(400).json({
-    success: false,
-    message: "OTP has expired. Please request a new OTP.",
-  });
-}
+    // Verify transaction and its current stage.
+    if (
+      !admin.resetTransactionId ||
+      admin.resetTransactionId !== transactionIdHash ||
+      admin.resetTransactionStatus !== "EMAIL_OTP_SENT" ||
+      !admin.resetTransactionExpiresAt ||
+      admin.resetTransactionExpiresAt <= now
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired password reset transaction.",
+      });
+    }
 
-if ((admin.otpAttempts || 0) >= 3) {
-  return res.status(429).json({
-    success: false,
-    message: "Maximum OTP attempts reached. Please request a new OTP.",
-  });
-}
+    if (
+      admin.otpPurpose !== "forgotPassword" ||
+      !admin.otp ||
+      !admin.otpExpiresAt
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP not found. Please start password reset again.",
+      });
+    }
 
-if (hashOTP(normalizedOTP) !== admin.otp) {
-  const failedAttempt = await Admin.findOneAndUpdate(
-    {
-  _id: admin._id,
-  isVerified: true,
-  isBlocked: false,
-      otp: admin.otp,
-      otpPurpose: "forgotPassword",
-      otpExpiresAt: { $gt: now },
-      otpAttempts: { $lt: 3 },
-      
-    },
-    {
-      $inc: { otpAttempts: 1 },
-    },
-    { new: true }
-  );
+    if (admin.otpExpiresAt <= now) {
+      await Admin.updateOne(
+        {
+          _id: admin._id,
+          resetTransactionId: transactionIdHash,
+          resetTransactionStatus: "EMAIL_OTP_SENT",
+          otpPurpose: "forgotPassword",
+          otpExpiresAt: { $lte: now },
+        },
+        {
+          $set: {
+            otp: null,
+            otpExpiresAt: null,
+            otpPurpose: null,
+            otpAttempts: 0,
+            resetTransactionStatus: "EXPIRED",
+          },
+        }
+      );
 
-  if (!failedAttempt) {
-    return res.status(409).json({
-      success: false,
-      message: "OTP is no longer valid. Please request a new OTP.",
-    });
-  }
+      return res.status(400).json({
+        success: false,
+        message: "Email OTP has expired. Please start again.",
+      });
+    }
 
-  if (failedAttempt.otpAttempts >= 3) {
-    await Admin.updateOne(
+    if ((admin.otpAttempts || 0) >= 3) {
+      return res.status(429).json({
+        success: false,
+        message: "Maximum OTP attempts reached. Please start again.",
+      });
+    }
+
+    // Verify email OTP.
+    if (hashOTP(normalizedOTP) !== admin.otp) {
+      const failedAttempt = await Admin.findOneAndUpdate(
+        {
+          _id: admin._id,
+          resetTransactionId: transactionIdHash,
+          resetTransactionStatus: "EMAIL_OTP_SENT",
+          resetTransactionExpiresAt: { $gt: now },
+          otp: admin.otp,
+          otpPurpose: "forgotPassword",
+          otpExpiresAt: { $gt: now },
+          otpAttempts: { $lt: 3 },
+        },
+        {
+          $inc: { otpAttempts: 1 },
+        },
+        { new: true }
+      );
+
+      if (!failedAttempt) {
+        return res.status(409).json({
+          success: false,
+          message: "OTP or transaction is no longer valid. Please start again.",
+        });
+      }
+
+      if (failedAttempt.otpAttempts >= 3) {
+        await Admin.updateOne(
+          {
+            _id: admin._id,
+            resetTransactionId: transactionIdHash,
+            resetTransactionStatus: "EMAIL_OTP_SENT",
+            otp: admin.otp,
+            otpAttempts: { $gte: 3 },
+          },
+          {
+            $set: {
+              otp: null,
+              otpExpiresAt: null,
+              otpPurpose: null,
+              otpAttempts: 0,
+              resetTransactionStatus: "INVALIDATED",
+            },
+          }
+        );
+
+        return res.status(429).json({
+          success: false,
+          message: "Maximum OTP attempts reached. Please start again.",
+        });
+      }
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid email OTP. Please try again.",
+      });
+    }
+
+    // Atomically verify OTP and advance transaction.
+    const verifiedAdmin = await Admin.findOneAndUpdate(
       {
         _id: admin._id,
         isVerified: true,
         isBlocked: false,
-        otp: admin.otp,
+
+        resetTransactionId: transactionIdHash,
+        resetTransactionStatus: "EMAIL_OTP_SENT",
+        resetTransactionExpiresAt: { $gt: now },
+
+        otp: hashOTP(normalizedOTP),
         otpPurpose: "forgotPassword",
-        otpAttempts: { $gte: 3 },
+        otpExpiresAt: { $gt: now },
+        otpAttempts: { $lt: 3 },
       },
       {
         $set: {
           otp: null,
           otpExpiresAt: null,
-          otpPurpose: null,
+          otpPurpose: "forgotPasswordVerified",
           otpAttempts: 0,
-          resetToken: null,
-          resetTokenExpiresAt: null,
-          
+          otpResendAvailableAt: null,
+          resetTransactionStatus: "EMAIL_OTP_VERIFIED",
         },
-      }
+      },
+      { new: true }
     );
 
-    return res.status(429).json({
-      success: false,
-      message: "Maximum OTP attempts reached. Please request a new OTP.",
+    if (!verifiedAdmin) {
+      return res.status(409).json({
+        success: false,
+        message: "OTP or transaction is no longer valid. Please start again.",
+      });
+    }
+
+    res.set("Cache-Control", "no-store");
+
+    return res.status(200).json({
+      success: true,
+      message: "Email OTP verified successfully. Please verify your Authenticator code.",
     });
-  }
-
-  
-  return res.status(200).json({
-  success: true,
-  message: "If the account and OTP are valid, password reset can continue.",
-});
-}
-   
-   const resetToken = crypto.randomBytes(32).toString("hex");
-const resetTokenHash = hashOTP(resetToken);
-const resetTokenExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-const verifiedAdmin = await Admin.findOneAndUpdate(
-  {
-  _id: admin._id,
-    isVerified: true,
-   isBlocked: false,
-  otp: hashOTP(normalizedOTP),
-    otpPurpose: "forgotPassword",
-    otpExpiresAt: { $gt: new Date() },
-    otpAttempts: { $lt: 3 },
-    
-  },
-  {
-    $set: {
-      otp: null,
-      otpExpiresAt: null,
-      otpPurpose: "forgotPasswordVerified",
-      otpAttempts: 0,
-      otpResendAvailableAt: null,
-      resetToken: resetTokenHash,
-      resetTokenExpiresAt,
-      refreshToken: "",
-      sessionExpiresAt: null,
-    },
-    $inc: {
-      tokenVersion: 1,
-    },
-  },
-  { new: true }
-);
-
-if (!verifiedAdmin) {
-  return res.status(409).json({
-    success: false,
-    message: "OTP is no longer valid. Please request a new OTP.",
-  });
-}
-   
-   res.set("Cache-Control", "no-store");
-   return res.status(200).json({
-  success: true,
-  message: "OTP verified successfully. You can now reset your password.",
-  resetToken,
-});
 
   } catch (error) {
+    console.log("VERIFY FORGOT PASSWORD OTP ERROR:", error);
 
-    return res.status(500).json({ success: false, message: "Server Error", }); }};
+    return res.status(500).json({
+      success: false,
+      message: "Server Error.",
+    });
+  }
+};
+
+
+
 
 const resetAdminPassword = async (req, res) => {
   try {
@@ -3279,7 +3438,7 @@ const resetAdminPassword = async (req, res) => {
 
     if (
   typeof email !== "string" ||
-  !validateEmail(email) ||
+   validateEmail(email) !== null ||
   typeof resetToken !== "string" ||
   !/^[a-f0-9]{64}$/.test(resetToken) ||
   typeof newPassword !== "string" ||
@@ -3382,7 +3541,7 @@ res.set("Cache-Control", "no-store");
   try {
     const { email } = req.body;
 
-if (typeof email !== "string" || !validateEmail(email)) {
+if (typeof email !== "string" || validateEmail(email) !== null) {
   return res.status(400).json({
     success: false,
     message: "Please provide a valid email address.",
@@ -3613,10 +3772,19 @@ const verifyFirstAdminOTP = async (req, res) => {
   try {
     const { email, otp } = req.body;
 
+    console.log("OTP REQUEST DEBUG:", {
+  body: req.body,
+  emailType: typeof req.body?.email,
+  otpType: typeof req.body?.otp,
+  emailValid: validateEmail(req.body?.email),
+  otpValid: /^\d{6}$/.test(String(req.body?.otp ?? "").trim()),
+});
+
    if (
+    
   typeof email !== "string" ||
   typeof otp !== "string" ||
-  !validateEmail(email) ||
+  validateEmail(email) !== null ||
   !/^\d{6}$/.test(otp.trim())
 ) {
       return res.status(400).json({

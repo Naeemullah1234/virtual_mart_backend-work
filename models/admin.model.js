@@ -67,6 +67,16 @@ const adminSchema = new mongoose.Schema(
      totpSetupAttempts: {type: Number,default: 0,select: false,},
 
      totpEnrollmentChallengeId: {type: String,default: null,select: false,},
+
+     resetTransactionId: { type: String,default: null,select: false,},
+
+    resetTransactionStatus: {type: String,enum: ["INITIATED","FIRST_TOTP_VERIFIED",
+    "EMAIL_OTP_SENT","EMAIL_OTP_VERIFIED","SECOND_TOTP_VERIFIED","PASSWORD_RESET_ALLOWED",
+    "COMPLETED","EXPIRED","INVALIDATED",null,],default: null,},
+
+    resetTransactionExpiresAt: {type: Date,default: null,},
+
+     resetTransactionAttempts: {type: Number,default: 0,},
  },
  
 
